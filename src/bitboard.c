@@ -1,6 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "bitboard.h"
-#include <pthread.h>
+#include "compat.h"
 #include <string.h>
 
 Magic    ROOK_MAGIC[64];
@@ -19,7 +19,7 @@ Bitboard ADJ_FILES_BB[8];
 
 static Bitboard g_rook_table[102400];
 static Bitboard g_bishop_table[5248];
-static pthread_once_t g_bb_once = PTHREAD_ONCE_INIT;
+static ks_once_t g_bb_once = KS_ONCE_INIT;
 
 static const uint64_t ROOK_MAGICS[64] = {
     UINT64_C(0x0080001820804000), UINT64_C(0x0040004020001004), UINT64_C(0x0200208042001008), UINT64_C(0x0100081000050021),
@@ -215,5 +215,5 @@ static void init_bitboards_once(void) {
 }
 
 void bitboard_init(void) {
-    pthread_once(&g_bb_once, init_bitboards_once);
+    ks_call_once(&g_bb_once, init_bitboards_once);
 }

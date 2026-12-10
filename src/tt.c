@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "tt.h"
+#include "compat.h"
 #include "knightstalker.h"
 #include <stdlib.h>
 #include <string.h>
@@ -61,21 +62,7 @@ void tt_init(TranspositionTable *tt, size_t mb) {
     void *mem = nullptr;
     while (pow2 >= 1024) {
         size_t alloc_bytes = pow2 * sizeof(TTBucket);
-        /* For large allocations (>= 64 MB), calloc uses demand-zeroed page-aligned mmap (instant) */
-        if (alloc_bytes >= (size_t)64u * 1024u * 1024u) {
-            mem = calloc(pow2, sizeof(TTBucket));
-            if (mem && (((uintptr_t)mem & 63u) != 0)) {
-                free(mem);
-                mem = nullptr;
-            }
-        }
-        if (!mem) {
-            if (posix_memalign(&mem, 64, alloc_bytes) == 0 && mem) {
-                memset(mem, 0, alloc_bytes);
-            } else {
-                mem = nullptr;
-            }
-        }
+        mem = ks_tt_alloc(alloc_bytes);
         if (mem) break;
         pow2 >>= 1; /* Gracefully step down if system RAM is insufficient */
     }
@@ -88,7 +75,7 @@ void tt_init(TranspositionTable *tt, size_t mb) {
 
 void tt_free(TranspositionTable *tt) {
     if (tt->buckets) {
-        free(tt->buckets);
+        ks_tt_free(tt->buckets);
         tt->buckets = nullptr;
     }
     tt->bucket_count = 0;

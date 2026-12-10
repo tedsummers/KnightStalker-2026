@@ -2,11 +2,10 @@
 #include "knightstalker.h"
 #include <ctype.h>
 #include <inttypes.h>
-#include <pthread.h>
+#include "compat.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 /* ---- Asynchronous stdin reader (zero-truncation getline, race-free stop/EOF) ---- */
 #define CMD_QUEUE_CAP 128
@@ -21,9 +20,9 @@ static int             g_go_pending = 0;
 static bool            g_stop_before_go = false;
 static bool            g_ponderhit_before_go = false;
 
-static pthread_mutex_t g_q_mtx   = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t  g_q_cv    = PTHREAD_COND_INITIALIZER;
-static pthread_mutex_t g_out_mtx = PTHREAD_MUTEX_INITIALIZER;
+static ks_mutex_t g_q_mtx   = KS_MUTEX_INIT;
+static ks_cond_t  g_q_cv    = KS_COND_INIT;
+static ks_mutex_t g_out_mtx = KS_MUTEX_INIT;
 
 static _Atomic bool    g_stop_flag      = false;
 static _Atomic bool    g_ponderhit_flag = false;
@@ -47,45 +46,42 @@ static void *stdin_reader_thread(void *arg) {
     (void)arg;
     char *raw = nullptr;
     size_t cap = 0;
-    ssize_t nread;
-
-    while ((nread = getline(&raw, &cap, stdin)) != -1) {
-        (void)nread;
+    while (ks_read_line(stdin, &raw, &cap)) {
         char *line = trim_whitespace(raw);
         if (*line == '\0') continue;
 
-        pthread_mutex_lock(&g_q_mtx);
+        ks_mutex_lock(&g_q_mtx);
 
         if (strcmp(line, "stop") == 0) {
             if (g_searching) {
                 atomic_store_explicit(&g_stop_flag, true, memory_order_release);
-                pthread_cond_broadcast(&g_q_cv);
+                ks_cond_broadcast(&g_q_cv);
             } else if (g_go_pending > 0) {
                 g_stop_before_go = true;
-                pthread_cond_broadcast(&g_q_cv);
+                ks_cond_broadcast(&g_q_cv);
             }
-            pthread_mutex_unlock(&g_q_mtx);
+            ks_mutex_unlock(&g_q_mtx);
             continue;
         }
 
         if (strcmp(line, "ponderhit") == 0) {
             if (g_searching) {
                 atomic_store_explicit(&g_ponderhit_flag, true, memory_order_release);
-                pthread_cond_broadcast(&g_q_cv);
+                ks_cond_broadcast(&g_q_cv);
             } else if (g_go_pending > 0) {
                 g_ponderhit_before_go = true;
-                pthread_cond_broadcast(&g_q_cv);
+                ks_cond_broadcast(&g_q_cv);
             }
-            pthread_mutex_unlock(&g_q_mtx);
+            ks_mutex_unlock(&g_q_mtx);
             continue;
         }
 
         if (strcmp(line, "isready") == 0 && g_searching) {
-            pthread_mutex_unlock(&g_q_mtx);
-            pthread_mutex_lock(&g_out_mtx);
+            ks_mutex_unlock(&g_q_mtx);
+            ks_mutex_lock(&g_out_mtx);
             fputs("readyok\n", stdout);
             fflush(stdout);
-            pthread_mutex_unlock(&g_out_mtx);
+            ks_mutex_unlock(&g_out_mtx);
             continue;
         }
 
@@ -95,51 +91,51 @@ static void *stdin_reader_thread(void *arg) {
             if (g_searching) {
                 atomic_store_explicit(&g_stop_flag, true, memory_order_release);
             }
-            pthread_cond_broadcast(&g_q_cv);
+            ks_cond_broadcast(&g_q_cv);
         }
 
         while (((g_q_tail + 1) % CMD_QUEUE_CAP) == g_q_head) {
-            pthread_cond_wait(&g_q_cv, &g_q_mtx);
+            ks_cond_wait(&g_q_cv, &g_q_mtx);
         }
 
-        char *dup = strdup(line);
+        char *dup = ks_strdup(line);
         if (dup) {
             g_cmd_queue[g_q_tail] = dup;
             g_q_tail = (g_q_tail + 1) % CMD_QUEUE_CAP;
             if (is_go_cmd(line)) g_go_pending++;
-            pthread_cond_broadcast(&g_q_cv);
+            ks_cond_broadcast(&g_q_cv);
         }
-        pthread_mutex_unlock(&g_q_mtx);
+        ks_mutex_unlock(&g_q_mtx);
 
         if (is_quit) break;
     }
 
     free(raw);
 
-    pthread_mutex_lock(&g_q_mtx);
+    ks_mutex_lock(&g_q_mtx);
     g_eof = true;
     if (g_searching && g_searching_infinite) {
         atomic_store_explicit(&g_stop_flag, true, memory_order_release);
     }
-    pthread_cond_broadcast(&g_q_cv);
-    pthread_mutex_unlock(&g_q_mtx);
+    ks_cond_broadcast(&g_q_cv);
+    ks_mutex_unlock(&g_q_mtx);
     return nullptr;
 }
 
 static char *dequeue_command(void) {
-    pthread_mutex_lock(&g_q_mtx);
+    ks_mutex_lock(&g_q_mtx);
     while (g_q_head == g_q_tail && !g_eof) {
-        pthread_cond_wait(&g_q_cv, &g_q_mtx);
+        ks_cond_wait(&g_q_cv, &g_q_mtx);
     }
     if (g_q_head == g_q_tail) {
-        pthread_mutex_unlock(&g_q_mtx);
+        ks_mutex_unlock(&g_q_mtx);
         return nullptr;
     }
     char *cmd = g_cmd_queue[g_q_head];
     g_cmd_queue[g_q_head] = nullptr;
     g_q_head = (g_q_head + 1) % CMD_QUEUE_CAP;
-    pthread_cond_broadcast(&g_q_cv);
-    pthread_mutex_unlock(&g_q_mtx);
+    ks_cond_broadcast(&g_q_cv);
+    ks_mutex_unlock(&g_q_mtx);
     return cmd;
 }
 
@@ -184,10 +180,10 @@ void uci_report_pv(const Engine *e, int depth, int16_t score, uint64_t total_nod
         pos += snprintf(buf + pos, sizeof(buf) - (size_t)pos, " %s", mv_str);
     }
 
-    pthread_mutex_lock(&g_out_mtx);
+    ks_mutex_lock(&g_out_mtx);
     fprintf(stdout, "%s\n", buf);
     fflush(stdout);
-    pthread_mutex_unlock(&g_out_mtx);
+    ks_mutex_unlock(&g_out_mtx);
 }
 
 /* ---- UCI Command Handlers ---- */
@@ -195,7 +191,7 @@ void uci_report_pv(const Engine *e, int depth, int16_t score, uint64_t total_nod
 static char *find_word_token(char *s, const char *word) {
     size_t wlen = strlen(word);
     for (char *p = s; *p; p++) {
-        if (strncasecmp(p, word, wlen) == 0) {
+        if (ks_strncasecmp(p, word, wlen) == 0) {
             bool left_ok  = (p == s || isspace((unsigned char)p[-1]));
             bool right_ok = (p[wlen] == '\0' || isspace((unsigned char)p[wlen]));
             if (left_ok && right_ok) return p;
@@ -217,16 +213,16 @@ static void handle_position(Engine *e, char *line) {
 
     p = trim_whitespace(p);
 
-    if (strncasecmp(p, "startpos", 8) == 0 && (p[8] == '\0' || isspace((unsigned char)p[8]))) {
+    if (ks_strncasecmp(p, "startpos", 8) == 0 && (p[8] == '\0' || isspace((unsigned char)p[8]))) {
         board_init_startpos(e);
-    } else if (strncasecmp(p, "fen", 3) == 0 && isspace((unsigned char)p[3])) {
+    } else if (ks_strncasecmp(p, "fen", 3) == 0 && isspace((unsigned char)p[3])) {
         char *fen = p + 3;
         while (*fen && isspace((unsigned char)*fen)) fen++;
         if (!board_set_fen(e, fen)) {
-            pthread_mutex_lock(&g_out_mtx);
+            ks_mutex_lock(&g_out_mtx);
             fputs("info string invalid FEN, keeping startpos\n", stdout);
             fflush(stdout);
-            pthread_mutex_unlock(&g_out_mtx);
+            ks_mutex_unlock(&g_out_mtx);
             board_init_startpos(e);
             return;
         }
@@ -236,9 +232,9 @@ static void handle_position(Engine *e, char *line) {
 
     if (moves_ptr && *moves_ptr) {
         char *saveptr = nullptr;
-        for (char *tok = strtok_r(moves_ptr, " \t", &saveptr);
+        for (char *tok = ks_strtok_r(moves_ptr, " \t", &saveptr);
              tok != nullptr;
-             tok = strtok_r(nullptr, " \t", &saveptr)) {
+             tok = ks_strtok_r(nullptr, " \t", &saveptr)) {
             Move mv = MOVE_NONE;
             if (!parse_uci_move(e, tok, &mv) || !play_user_move(e, mv)) {
                 break;
@@ -261,59 +257,59 @@ static void handle_setoption(Engine *e, char *line) {
     }
     name = trim_whitespace(name);
 
-    if (strcasecmp(name, "Clear Hash") == 0) {
+    if (ks_strcasecmp(name, "Clear Hash") == 0) {
         tt_clear(&g_tt);
         return;
     }
     if (!val || *val == '\0') return;
 
-    if (strcasecmp(name, "Hash") == 0) {
+    if (ks_strcasecmp(name, "Hash") == 0) {
         int mb = atoi(val);
         if (mb < 1) mb = 1;
         if (mb > MAX_HASH_MB) mb = MAX_HASH_MB;
         e->opt_hash_mb = mb;
         tt_init(&g_tt, (size_t)mb);
         e->tt = &g_tt;
-    } else if (strcasecmp(name, "Threads") == 0) {
+    } else if (ks_strcasecmp(name, "Threads") == 0) {
         int t = atoi(val);
         if (t < 1) t = 1;
         if (t > MAX_THREADS) t = MAX_THREADS;
         e->opt_threads = t;
-    } else if (strcasecmp(name, "OwnBook") == 0) {
-        e->opt_own_book = (strcasecmp(val, "true") == 0);
+    } else if (ks_strcasecmp(name, "OwnBook") == 0) {
+        e->opt_own_book = (ks_strcasecmp(val, "true") == 0);
         if (e->game_ply == 0 && e->from_startpos) {
             e->book_enabled = e->opt_own_book;
         }
-    } else if (strcasecmp(name, "Ponder") == 0) {
-        e->opt_ponder = (strcasecmp(val, "true") == 0);
-    } else if (strcasecmp(name, "Move Overhead") == 0) {
+    } else if (ks_strcasecmp(name, "Ponder") == 0) {
+        e->opt_ponder = (ks_strcasecmp(val, "true") == 0);
+    } else if (ks_strcasecmp(name, "Move Overhead") == 0) {
         int ov = atoi(val);
         if (ov < 0) ov = 0;
         if (ov > 5000) ov = 5000;
         e->opt_move_overhead = ov;
-    } else if (strcasecmp(name, "SyzygyPath") == 0) {
+    } else if (ks_strcasecmp(name, "SyzygyPath") == 0) {
         syzygy_init(val);
         unsigned largest = syzygy_largest();
-        pthread_mutex_lock(&g_out_mtx);
+        ks_mutex_lock(&g_out_mtx);
         if (largest > 0) {
             fprintf(stdout, "info string Loaded Syzygy tablebases up to %u pieces\n", largest);
         } else {
             fputs("info string Syzygy tablebases cleared or none found\n", stdout);
         }
         fflush(stdout);
-        pthread_mutex_unlock(&g_out_mtx);
-    } else if (strcasecmp(name, "SyzygyProbeDepth") == 0) {
+        ks_mutex_unlock(&g_out_mtx);
+    } else if (ks_strcasecmp(name, "SyzygyProbeDepth") == 0) {
         int d = atoi(val);
         if (d < 1) d = 1;
         if (d > 100) d = 100;
         e->opt_syzygy_probe_depth = d;
-    } else if (strcasecmp(name, "SyzygyProbeLimit") == 0) {
+    } else if (ks_strcasecmp(name, "SyzygyProbeLimit") == 0) {
         int lim = atoi(val);
         if (lim < 0) lim = 0;
         if (lim > 7) lim = 7;
         e->opt_syzygy_probe_limit = lim;
-    } else if (strcasecmp(name, "Syzygy50MoveRule") == 0) {
-        e->opt_syzygy_50_move_rule = (strcasecmp(val, "true") == 0);
+    } else if (ks_strcasecmp(name, "Syzygy50MoveRule") == 0) {
+        e->opt_syzygy_50_move_rule = (ks_strcasecmp(val, "true") == 0);
     }
 }
 
@@ -325,39 +321,39 @@ static void handle_go(Engine *e, char *line) {
     bool infinite = false, ponder = false;
 
     char *saveptr = nullptr;
-    for (char *tok = strtok_r(line + 2, " \t", &saveptr);
+    for (char *tok = ks_strtok_r(line + 2, " \t", &saveptr);
          tok != nullptr;
-         tok = strtok_r(nullptr, " \t", &saveptr)) {
-        if (strcasecmp(tok, "wtime") == 0) {
-            tok = strtok_r(nullptr, " \t", &saveptr);
+         tok = ks_strtok_r(nullptr, " \t", &saveptr)) {
+        if (ks_strcasecmp(tok, "wtime") == 0) {
+            tok = ks_strtok_r(nullptr, " \t", &saveptr);
             if (tok) { wtime = atoll(tok); has_wtime = true; }
-        } else if (strcasecmp(tok, "btime") == 0) {
-            tok = strtok_r(nullptr, " \t", &saveptr);
+        } else if (ks_strcasecmp(tok, "btime") == 0) {
+            tok = ks_strtok_r(nullptr, " \t", &saveptr);
             if (tok) { btime = atoll(tok); has_btime = true; }
-        } else if (strcasecmp(tok, "winc") == 0) {
-            tok = strtok_r(nullptr, " \t", &saveptr);
+        } else if (ks_strcasecmp(tok, "winc") == 0) {
+            tok = ks_strtok_r(nullptr, " \t", &saveptr);
             if (tok) winc = atoll(tok);
-        } else if (strcasecmp(tok, "binc") == 0) {
-            tok = strtok_r(nullptr, " \t", &saveptr);
+        } else if (ks_strcasecmp(tok, "binc") == 0) {
+            tok = ks_strtok_r(nullptr, " \t", &saveptr);
             if (tok) binc = atoll(tok);
-        } else if (strcasecmp(tok, "movetime") == 0) {
-            tok = strtok_r(nullptr, " \t", &saveptr);
+        } else if (ks_strcasecmp(tok, "movetime") == 0) {
+            tok = ks_strtok_r(nullptr, " \t", &saveptr);
             if (tok) { movetime = atoll(tok); has_movetime = true; }
-        } else if (strcasecmp(tok, "movestogo") == 0) {
-            tok = strtok_r(nullptr, " \t", &saveptr);
+        } else if (ks_strcasecmp(tok, "movestogo") == 0) {
+            tok = ks_strtok_r(nullptr, " \t", &saveptr);
             if (tok) movestogo = atoi(tok);
-        } else if (strcasecmp(tok, "depth") == 0) {
-            tok = strtok_r(nullptr, " \t", &saveptr);
+        } else if (ks_strcasecmp(tok, "depth") == 0) {
+            tok = ks_strtok_r(nullptr, " \t", &saveptr);
             if (tok) depth = atoi(tok);
-        } else if (strcasecmp(tok, "mate") == 0) {
-            tok = strtok_r(nullptr, " \t", &saveptr);
+        } else if (ks_strcasecmp(tok, "mate") == 0) {
+            tok = ks_strtok_r(nullptr, " \t", &saveptr);
             if (tok) mate = atoi(tok);
-        } else if (strcasecmp(tok, "nodes") == 0) {
-            tok = strtok_r(nullptr, " \t", &saveptr);
+        } else if (ks_strcasecmp(tok, "nodes") == 0) {
+            tok = ks_strtok_r(nullptr, " \t", &saveptr);
             if (tok) nodes = strtoull(tok, nullptr, 10);
-        } else if (strcasecmp(tok, "infinite") == 0) {
+        } else if (ks_strcasecmp(tok, "infinite") == 0) {
             infinite = true;
-        } else if (strcasecmp(tok, "ponder") == 0) {
+        } else if (ks_strcasecmp(tok, "ponder") == 0) {
             ponder = true;
         }
     }
@@ -414,7 +410,7 @@ static void handle_go(Engine *e, char *line) {
         }
     }
 
-    pthread_mutex_lock(&g_q_mtx);
+    ks_mutex_lock(&g_q_mtx);
     if (g_go_pending > 0) g_go_pending--;
     bool is_inf_or_ponder = (infinite || ponder);
     bool already_stopped  = g_stop_before_go || (is_inf_or_ponder && (g_eof || g_quit_requested));
@@ -425,11 +421,11 @@ static void handle_go(Engine *e, char *line) {
     atomic_store_explicit(&g_ponderhit_flag, already_phit, memory_order_release);
     g_searching          = true;
     g_searching_infinite = is_inf_or_ponder;
-    pthread_mutex_unlock(&g_q_mtx);
+    ks_mutex_unlock(&g_q_mtx);
 
     Move best = (mate > 0) ? search_mate(e, mate) : search_best_move(e);
 
-    pthread_mutex_lock(&g_q_mtx);
+    ks_mutex_lock(&g_q_mtx);
     while ((infinite || e->pondering) &&
            !atomic_load_explicit(&g_stop_flag, memory_order_acquire) &&
            !g_eof && !g_quit_requested) {
@@ -437,11 +433,11 @@ static void handle_go(Engine *e, char *line) {
             e->pondering = false;
             break;
         }
-        pthread_cond_wait(&g_q_cv, &g_q_mtx);
+        ks_cond_wait(&g_q_cv, &g_q_mtx);
     }
     g_searching          = false;
     g_searching_infinite = false;
-    pthread_mutex_unlock(&g_q_mtx);
+    ks_mutex_unlock(&g_q_mtx);
 
     char best_str[8];
     move_to_uci(best, best_str);
@@ -461,18 +457,18 @@ static void handle_go(Engine *e, char *line) {
         if (valid_ponder) {
             char ponder_str[8];
             move_to_uci(pm, ponder_str);
-            pthread_mutex_lock(&g_out_mtx);
+            ks_mutex_lock(&g_out_mtx);
             fprintf(stdout, "bestmove %s ponder %s\n", best_str, ponder_str);
             fflush(stdout);
-            pthread_mutex_unlock(&g_out_mtx);
+            ks_mutex_unlock(&g_out_mtx);
             return;
         }
     }
 
-    pthread_mutex_lock(&g_out_mtx);
+    ks_mutex_lock(&g_out_mtx);
     fprintf(stdout, "bestmove %s\n", best_str);
     fflush(stdout);
-    pthread_mutex_unlock(&g_out_mtx);
+    ks_mutex_unlock(&g_out_mtx);
 }
 
 void uci_loop(void) {
@@ -497,13 +493,13 @@ void uci_loop(void) {
     board_init_startpos(&engine);
     search_clear_all(&engine);
 
-    pthread_t reader;
-    pthread_create(&reader, nullptr, stdin_reader_thread, nullptr);
+    ks_thread_t reader;
+    ks_thread_create(&reader, stdin_reader_thread, nullptr);
 
     char *line = nullptr;
     while ((line = dequeue_command()) != nullptr) {
         if (strcmp(line, "uci") == 0) {
-            pthread_mutex_lock(&g_out_mtx);
+            ks_mutex_lock(&g_out_mtx);
             fprintf(stdout,
                     "id name KnightStalker 2026\n"
                     "id author KnightStalker 2026 Team\n"
@@ -520,19 +516,19 @@ void uci_loop(void) {
                     "uciok\n",
                     MAX_HASH_MB, MAX_THREADS);
             fflush(stdout);
-            pthread_mutex_unlock(&g_out_mtx);
+            ks_mutex_unlock(&g_out_mtx);
         } else if (strcmp(line, "isready") == 0) {
-            pthread_mutex_lock(&g_out_mtx);
+            ks_mutex_lock(&g_out_mtx);
             fputs("readyok\n", stdout);
             fflush(stdout);
-            pthread_mutex_unlock(&g_out_mtx);
+            ks_mutex_unlock(&g_out_mtx);
         } else if (strcmp(line, "ucinewgame") == 0) {
             tt_clear(&g_tt);
             board_init_startpos(&engine);
             search_clear_all(&engine);
-        } else if (strncasecmp(line, "setoption", 9) == 0 && isspace((unsigned char)line[9])) {
+        } else if (ks_strncasecmp(line, "setoption", 9) == 0 && isspace((unsigned char)line[9])) {
             handle_setoption(&engine, line);
-        } else if (strncasecmp(line, "position", 8) == 0 && isspace((unsigned char)line[8])) {
+        } else if (ks_strncasecmp(line, "position", 8) == 0 && isspace((unsigned char)line[8])) {
             handle_position(&engine, line);
         } else if (is_go_cmd(line)) {
             handle_go(&engine, line);
@@ -543,15 +539,15 @@ void uci_loop(void) {
         free(line);
     }
 
-    pthread_mutex_lock(&g_q_mtx);
+    ks_mutex_lock(&g_q_mtx);
     while (g_q_head != g_q_tail) {
         free(g_cmd_queue[g_q_head]);
         g_cmd_queue[g_q_head] = nullptr;
         g_q_head = (g_q_head + 1) % CMD_QUEUE_CAP;
     }
-    pthread_mutex_unlock(&g_q_mtx);
+    ks_mutex_unlock(&g_q_mtx);
 
-    pthread_join(reader, nullptr);
+    ks_thread_join(reader);
     syzygy_free();
     tt_free(&g_tt);
 }

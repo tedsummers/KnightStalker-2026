@@ -1,15 +1,14 @@
 #define _POSIX_C_SOURCE 200809L
+#include "compat.h"
 #include "knightstalker.h"
 #include <math.h>
-#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 /* ---- LMR Table (128x64: zero artificial depth cap up to MAX_PLY!) ---- */
-static int8_t         LMR_TABLE[MAX_PLY][64];
-static pthread_once_t LMR_ONCE = PTHREAD_ONCE_INIT;
+static int8_t    LMR_TABLE[MAX_PLY][64];
+static ks_once_t LMR_ONCE = KS_ONCE_INIT;
 
 static void init_lmr_table(void) {
     for (int d = 0; d < MAX_PLY; d++) {
@@ -25,9 +24,7 @@ static void init_lmr_table(void) {
 }
 
 int64_t now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000LL);
+    return ks_now_ms();
 }
 
 void move_to_uci(Move m, char out[8]) {
@@ -756,7 +753,7 @@ static void *smp_worker_entry(void *arg) {
 }
 
 Move search_best_move(Engine *e) {
-    pthread_once(&LMR_ONCE, init_lmr_table);
+    ks_call_once(&LMR_ONCE, init_lmr_table);
     bitboard_init();
     endgame_init();
 
@@ -827,18 +824,17 @@ Move search_best_move(Engine *e) {
     e->shared_nodes   = &helper_nodes;
     e->shared_tb_hits = &helper_tb_hits;
 
-    Engine **workers = nullptr;
-    pthread_t *tids  = nullptr;
-    int spawned      = 0;
+    Engine **workers  = nullptr;
+    ks_thread_t *tids = nullptr;
+    int spawned       = 0;
 
     if (n_threads > 1) {
         workers = calloc((size_t)(n_threads - 1), sizeof(Engine *));
-        tids    = calloc((size_t)(n_threads - 1), sizeof(pthread_t));
+        tids    = calloc((size_t)(n_threads - 1), sizeof(ks_thread_t));
         if (workers && tids) {
             for (int t = 1; t < n_threads; t++) {
-                void *mem = nullptr;
-                if (posix_memalign(&mem, 64, sizeof(Engine)) != 0 || !mem) continue;
-                Engine *w = (Engine *)mem;
+                Engine *w = (Engine *)ks_aligned_alloc(64, sizeof(Engine));
+                if (!w) continue;
                 *w = *e;
                 w->thread_id      = t;
                 w->num_threads    = n_threads;
@@ -851,10 +847,10 @@ Move search_best_move(Engine *e) {
                 w->nodes          = 0;
                 w->tb_hits        = 0;
                 w->time_cnt       = 2048;
-                if (pthread_create(&tids[spawned], nullptr, smp_worker_entry, w) == 0) {
+                if (ks_thread_create(&tids[spawned], smp_worker_entry, w)) {
                     workers[spawned++] = w;
                 } else {
-                    free(w);
+                    ks_aligned_free(w);
                 }
             }
         }
@@ -953,8 +949,8 @@ Move search_best_move(Engine *e) {
 
     atomic_store_explicit(&smp_stop, true, memory_order_release);
     for (int i = 0; i < spawned; i++) {
-        pthread_join(tids[i], nullptr);
-        free(workers[i]);
+        ks_thread_join(tids[i]);
+        ks_aligned_free(workers[i]);
     }
     free(workers);
     free(tids);

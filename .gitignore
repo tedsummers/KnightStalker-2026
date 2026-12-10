@@ -9,6 +9,10 @@ pgo_prof/
 knightstalker2026-x86_64
 knightstalker2026-x86
 knightstalker2026-asan
+knightstalker2026-win64.exe
+knightstalker2026-win32.exe
+knightstalker2026-macos-arm64
+knightstalker2026-macos-x86_64
 knightstalker2026-android-arm64
 knightstalker2026-android-armv7
 knightstalker2026-android-x86_64

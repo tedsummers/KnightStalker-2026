@@ -1,7 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "endgame.h"
+#include "compat.h"
 #include "knightstalker.h"
-#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -18,8 +18,8 @@ enum KPKResult : uint8_t {
 
 constexpr int KPK_STATES = 2 * 24 * 64 * 64;
 
-static uint32_t       g_kpk_bits[KPK_STATES / 32];
-static pthread_once_t g_kpk_once = PTHREAD_ONCE_INIT;
+static uint32_t  g_kpk_bits[KPK_STATES / 32];
+static ks_once_t g_kpk_once = KS_ONCE_INIT;
 
 static inline int kpk_index(int us, int bk, int wk, int wp) {
     int p_rank = (wp >> 3) - 1;
@@ -181,7 +181,7 @@ static void build_kpk_bitbase(void) {
 }
 
 void endgame_init(void) {
-    pthread_once(&g_kpk_once, build_kpk_bitbase);
+    ks_call_once(&g_kpk_once, build_kpk_bitbase);
 }
 
 bool kpk_is_win(int wk64, int bk64, int wp64, bool white_stm) {

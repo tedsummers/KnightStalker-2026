@@ -1,6 +1,6 @@
 # KnightStalker 2026
 
-A fast, standalone **pure 64-square magic-bitboard ISO C23 UCI chess engine** for **64-bit Linux**, **32-bit Linux**, and **Android (Open Exchange / OEX APK)**.
+A fast, standalone **pure 64-square magic-bitboard ISO C23 UCI chess engine** for **Linux (64/32-bit)**, **Windows (64/32-bit)**, **macOS (Apple Silicon & Intel)**, and **Android (Open Exchange / OEX APK)**.
 
 ---
 
@@ -69,8 +69,11 @@ make all          # knightstalker2026-x86_64 (64-bit) & knightstalker2026-x86 (3
 make NATIVE=1 all # Native CPU tuning (-march=native)
 make pgo          # Profile-guided optimization build (64-bit)
 make asan         # AddressSanitizer + UndefinedBehaviorSanitizer debug build
+make windows      # Standalone Windows 64-bit & 32-bit (.exe, native Win32 threads)
+make macos        # macOS Apple Silicon (arm64) & Intel (x86_64) Mach-O binaries
 make android      # Static-PIE Android binaries (arm64, armv7, x86_64, x86)
 make android-oex  # Signed Android Open Exchange APK (com.knightstalker2026.uci)
+make release-all  # Build Linux, Windows, macOS, and Android OEX targets
 make test         # Version, Perft, and depth-13 bench on 64- & 32-bit
 ```
 
