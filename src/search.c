@@ -786,6 +786,33 @@ Move search_best_move(Engine *e) {
     e->root_move_count = gen_legal_moves(e, e->root_moves);
     if (e->root_move_count == 0) return MOVE_NONE;
 
+    /* 2b. Felicity Root DTM probe (optional, exact shortest-mate when <= 5 pieces and 50-move safe) */
+    if (!e->pondering && e->opt_felicity_root_probe && felicity_num_tables() > 0 &&
+        e->castling == 0 && bb_popcount(e->occ_all) <= 5) {
+        char fen[128];
+        board_to_fen(e, fen, sizeof(fen));
+        FelicityResult fr;
+        if (felicity_probe(fen, e->halfmove_clock, false, &fr) &&
+            fr.valid && fr.fifty_safe && fr.best_move[0] != '\0') {
+            Move fm = MOVE_NONE;
+            if (parse_uci_move(e, fr.best_move, &fm)) {
+                int16_t fsc = 0;
+                if (fr.wdl > 0)      fsc = (int16_t)(SCORE_MATE - fr.dtm_plies);
+                else if (fr.wdl < 0) fsc = (int16_t)-(SCORE_MATE - fr.dtm_plies);
+                e->tb_hits     = 1;
+                e->nodes       = 1;
+                e->seldepth    = (fr.dtm_plies > 0) ? fr.dtm_plies : 1;
+                e->best_score  = fsc;
+                e->root_pv[0]  = fm;
+                e->root_pv_len = 1;
+                if (!e->silent) {
+                    uci_report_pv(e, 1, fsc, 1, 1, e->tt ? tt_hashfull(e->tt) : 0);
+                }
+                return fm;
+            }
+        }
+    }
+
     /* 3. Syzygy Root DTZ probe (instant optimal move when tablebases loaded) */
     if (!e->pondering && syzygy_largest() > 0) {
         Move tb_mv = MOVE_NONE;

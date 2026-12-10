@@ -3,6 +3,7 @@
 
 #include "bitboard.h"
 #include "endgame.h"
+#include "felicity.h"
 #include "syzygy.h"
 #include "tables.h"
 #include "tt.h"
@@ -138,10 +139,10 @@ constexpr int MOVE_POOL_SIZE = 2 * MAX_PLY * MAX_MOVES + 512;
 
 typedef struct {
     uint64_t key;
+    Bitboard passed_bb[2];
     int16_t  mg;
     int16_t  eg;
-    uint8_t  passed_files[2];
-    uint8_t  pad[2];
+    uint8_t  pad[4];
 } PawnHashEntry;
 
 typedef struct {
@@ -253,6 +254,7 @@ typedef struct Engine {
     int      opt_syzygy_probe_depth;
     int      opt_syzygy_probe_limit;
     bool     opt_syzygy_50_move_rule;
+    bool     opt_felicity_root_probe;
 } Engine;
 
 extern const int16_t SEE_PIECE_VAL[7];
@@ -261,6 +263,7 @@ extern const int16_t SEE_PIECE_VAL[7];
 void     board_clear(Engine *e);
 void     board_init_startpos(Engine *e);
 bool     board_set_fen(Engine *e, const char *fen);
+void     board_to_fen(const Engine *e, char *buf, size_t cap);
 void     board_recompute_state(Engine *e);
 Bitboard attackers_to(const Engine *e, int sq, Bitboard occ);
 bool     is_square_attacked(const Engine *e, int sq, uint8_t attacker_color);

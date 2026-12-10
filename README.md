@@ -8,9 +8,9 @@ A fast, standalone **pure 64-square magic-bitboard ISO C23 UCI chess engine** fo
 
 ---
 
-## Downloads (`v2026.0`)
+## Downloads (`v2026.1`)
 
-Pre-built binaries are available on the [Releases](https://github.com/tedsummers/KnightStalker-2026/releases/tag/v2026.0) page:
+Pre-built binaries are available on the [Releases](https://github.com/tedsummers/KnightStalker-2026/releases/tag/v2026.1) page:
 
 | Platform | Asset | Architecture | Max Hash | Notes |
 | :--- | :--- | :--- | :--- | :--- |
@@ -35,10 +35,13 @@ Pre-built binaries are available on the [Releases](https://github.com/tedsummers
   - `1–64` threads with depth staggering and shared lockless TT.
   - 128-ply search & full triangular PV, Interior PVS, `128×64` logarithmic LMR, **Singular Extensions + Multi-Cut** (`ply < 2 * root_depth`), **ProbCut**, uncapped **Adaptive Null-Move Pruning** with dynamic zugzwang guard, Reverse Futility Pruning, Razoring, IIR, LMP, Futility Pruning, SEE pruning, gradual aspiration windows, and staged move ordering (`TT -> MVV-LVA/SEE/CapHist -> 2 Killers -> Countermove -> Butterfly + 1-ply ContHist + 2-ply Follow-up History w/ Malus`).
   - Full FIDE draw rules (O(1) Zobrist repetition, 50-move rule, insufficient material), underpromotions, exact forced-mate solver (`go mate N`), node-fraction game-clock time management, `Move Overhead`, `Ponder`/`ponderhit`, and safe handling of zero/negative clocks.
-- **Bitboard Tapered Evaluation & Endgame Knowledge** (`src/eval.c`, `src/endgame.c`, `src/syzygy.c`):
-  - 24-point MG/EG PeSTO PSTs, 4096-entry per-thread Pawn Hash Table (passed, doubled, isolated, connected/phalanx pawns), safe mobility, supported knight outposts, bishop pair, open/semi-open/7th-rank rooks, king pawn-shield + quadratic attack-zone safety, mop-up, and opposite-colored bishop scaling.
+- **Bitboard Tapered Evaluation & Endgame Knowledge** (`src/eval.c`, `src/endgame.c`, `src/syzygy.c`, `src/felicity_bridge.cpp`):
+  - 24-point MG/EG PeSTO PSTs, 4096-entry per-thread Pawn Hash Table (passed, candidate passed, connected passed, doubled, isolated/half-open isolated, backward, and rank-scaled connected/phalanx pawns).
+  - Dynamic passed-pawn evaluation (rook behind/in front of passer, endgame king proximity, blockaded vs. free/clear-path bonuses, and Rule of the Square for unstoppable pawn-endgame passers).
+  - Safe mobility, supported knight outposts, bishop pair, open/semi-open/7th-rank rooks, castled king pawn-shield + open/semi-open king files + enemy pawn storm + quadratic attack-zone safety, mop-up, and opposite-colored bishop scaling.
   - **Built-in 24 KB exact KPK retrograde bitbase** (196,608 states) + `KBNK` matching-color corner drive, `KBPK` wrong-bishop rook-pawn draw, and `KQKP` 7th-rank recognizers.
   - **Syzygy 3–7 Piece Tablebases** (MIT Fathom, zero-conversion direct bitboard pass-through, in-search WDL + root DTZ, `tbhits` reporting).
+  - **Felicity 3–5 Piece DTM Tablebases** (optional MIT `nguyenpham/FelicityEgtb` prober): exact shortest-mate distance (`Mate in N`), full DTM PV line, 50-move-rule safety check (`halfmove_clock + dtm_plies <= 100`), optional root-DTM probing (`FelicityRootProbe`), and on-demand `felicity` UCI / `--felicity` CLI endgame checking.
   - **Embedded Opening Book** (`src/book.c`) with strict legality validation and transposition matching (`OwnBook`).
 - **Playing Style**: Classical, active, and tactically sharp—values piece mobility, bishop pair, outposts, and concrete kingside attacks when queens are on the board, paired with clinical endgame conversion.
 
@@ -60,7 +63,13 @@ Pre-built binaries are available on the [Releases](https://github.com/tedsummers
 | `SyzygyProbeDepth` | spin | `1` | `1` – `100` |
 | `Syzygy50MoveRule` | check | `true` | `true` / `false` |
 | `SyzygyProbeLimit` | spin | `7` | `0` – `7` pieces |
+| `FelicityPath` | string | `<empty>` | Path to Felicity 3–5 piece `.fegtb` chess tablebase folder |
+| `FelicityRootProbe` | check | `false` | `true` / `false` (root-only exact DTM move when 50-move safe) |
 | `Clear Hash` | button | — | Clears transposition table |
+
+### Felicity Endgame Check (Analysis & Study)
+- **CLI**: `./knightstalker2026-x86_64 --felicity /path/to/felicity-chess "8/8/8/1p6/5P2/8/2k2PK1/8 w - - 0 1"`
+- **UCI**: Set `setoption name FelicityPath value /path/to/felicity-chess`, then send `felicity` (checks current board) or `felicity <fen>` to print the exact DTM verdict, 50-move safety status, full shortest-mate PV, and optional Syzygy comparison.
 
 ---
 
@@ -84,7 +93,7 @@ Pre-built binaries are available on the [Releases](https://github.com/tedsummers
   - Startpos d=5 (64-bit / 32-bit): `4,865,609` in **17 ms (286 Mnps)** / **32 ms (152 Mnps)**
   - Startpos d=6 (64-bit): `119,060,324` in **365 ms (326 Mnps)**
 - **Search Speed & Determinism (`--bench 13 1`)**:
-  - Exact `688,115` nodes on both 64-bit (**194 ms, 3.55 Mnps**) and 32-bit (**260 ms, 2.65 Mnps**)
+  - Exact `481,918` nodes on both 64-bit (**149 ms, 3.23 Mnps**) and 32-bit (**213 ms, 2.26 Mnps**)
 - **Lazy SMP Scaling (QGD middlegame, `movetime 1500ms`, `Hash=64`)**:
   - `1T`: depth 19 / `3.02 Mnps`
   - `2T`: `6.20 Mnps` (`2.05×`)
@@ -97,7 +106,7 @@ Pre-built binaries are available on the [Releases](https://github.com/tedsummers
 
 ## Building from Source
 
-Requires a C23 compiler (`gcc` 14+ or `clang` 18+); cross-compiling Windows, macOS, and Android static-PIE binaries uses `zig cc` (plus Android SDK build-tools `aapt2`, `d8`, `zipalign`, `apksigner` for the OEX APK).
+Requires a C23 + C++20 compiler (`gcc`/`g++` 14+ or `clang` 18+; pass `WITH_FELICITY=0` for a pure-C23 build without Felicity DTM); cross-compiling Windows, macOS, and Android static-PIE binaries uses `zig cc`/`zig c++` (plus Android SDK build-tools `aapt2`, `d8`, `zipalign`, `apksigner` for the OEX APK).
 
 ```bash
 make all          # knightstalker2026-x86_64 (64-bit) & knightstalker2026-x86 (32-bit)

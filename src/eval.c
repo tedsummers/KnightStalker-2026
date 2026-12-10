@@ -145,8 +145,23 @@ static const int16_t EG_PST[6][64] = {
     },
 };
 
-static const int16_t PASSED_MG[8] = { 0,  6, 12, 22, 42, 78, 130, 0 };
-static const int16_t PASSED_EG[8] = { 0, 12, 22, 40, 72, 128, 210, 0 };
+static const int16_t PASSED_MG[8]    = { 0,  6, 12, 22, 42, 78, 130, 0 };
+static const int16_t PASSED_EG[8]    = { 0, 12, 22, 40, 72, 128, 210, 0 };
+static const int16_t CONNECTED_MG[8] = { 0,  3,  6,  9, 14, 22,  32, 0 };
+static const int16_t CONNECTED_EG[8] = { 0,  2,  4,  7, 12, 20,  30, 0 };
+static const int16_t CANDIDATE_MG[8] = { 0,  0,  2,  5, 10, 18,   0, 0 };
+static const int16_t CANDIDATE_EG[8] = { 0,  0,  4,  8, 16, 28,   0, 0 };
+static const int16_t STORM_PEN[5]    = { 0,  0, 14,  8,  3 };
+
+static inline int chebyshev_dist(int s1, int s2) {
+    int dr = (s1 >> 3) - (s2 >> 3); if (dr < 0) dr = -dr;
+    int df = (s1 & 7)  - (s2 & 7);  if (df < 0) df = -df;
+    return (dr > df) ? dr : df;
+}
+
+static inline int bb_msb(Bitboard b) {
+    return 63 - __builtin_clzll(b);
+}
 
 static const int16_t MOB_N_MG[9]  = { -20, -10, -4,  2,  8, 14, 19, 24, 28 };
 static const int16_t MOB_N_EG[9]  = { -24, -12, -4,  2,  8, 14, 18, 22, 24 };
@@ -174,19 +189,19 @@ static inline int16_t king_mopup_bonus(int win_k, int lose_k) {
 }
 
 /* Cached Bitboard Pawn Structure Evaluation (4096-entry per-thread pawn hash table) */
-static void eval_pawns_bb(Engine *e, int *out_mg, int *out_eg, uint8_t passed_files[2]) {
+static void eval_pawns_bb(Engine *e, int *out_mg, int *out_eg, Bitboard passed_bb[2]) {
     uint64_t ph = e->pawn_hash;
     PawnHashEntry *entry = &e->pawn_tt[ph & PAWN_HASH_MASK];
     if (entry->key == ph && ph != 0) {
         *out_mg += entry->mg;
         *out_eg += entry->eg;
-        passed_files[0] = entry->passed_files[0];
-        passed_files[1] = entry->passed_files[1];
+        passed_bb[0] = entry->passed_bb[0];
+        passed_bb[1] = entry->passed_bb[1];
         return;
     }
 
     int mg = 0, eg = 0;
-    uint8_t pf[2] = { 0, 0 };
+    Bitboard pbb[2] = { 0, 0 };
 
     Bitboard wp = e->bb[WHITE][PT_PAWN];
     Bitboard bp = e->bb[BLACK][PT_PAWN];
@@ -199,28 +214,49 @@ static void eval_pawns_bb(Engine *e, int *out_mg, int *out_eg, uint8_t passed_fi
         int sq = bb_pop_lsb(&b);
         int r = sq >> 3, f = sq & 7;
         Bitboard sbb = sq_bb(sq);
+        Bitboard ranks_le = (UINT64_C(1) << ((r + 1) * 8)) - 1;
+        Bitboard ranks_gt = ~ranks_le;
+        Bitboard file_ahead = FILE_BB[f] & ranks_gt;
+        bool half_open = (FILE_BB[f] & bp) == 0;
+        bool doubled   = (wp & file_ahead) != 0;
+        bool isolated  = (wp & ADJ_FILES_BB[f]) == 0;
+        bool defended  = (wp_att & sbb) != 0;
+        bool phalanx   = (wp & RANK_BB[r] & ADJ_FILES_BB[f]) != 0;
 
-        /* Doubled pawn */
-        if (wp & (FILE_BB[f] & ~sbb) & (UINT64_C(0xFFFFFFFFFFFFFFFF) << (sq + 1))) {
+        if (doubled) {
             mg -= 12; eg -= 22;
         }
-        /* Isolated pawn */
-        if ((wp & ADJ_FILES_BB[f]) == 0) {
-            mg -= 14; eg -= 16;
+        if (isolated) {
+            mg -= half_open ? 16 : 12;
+            eg -= 16;
+        } else if (!defended && !phalanx && (wp & ADJ_FILES_BB[f] & ranks_le) == 0) {
+            /* Backward pawn: no friendly pawn behind/beside on adjacent files,
+             * and stop square is controlled by an enemy pawn */
+            Bitboard stop_bb = sq_bb(sq + 8);
+            if (bp_att & stop_bb) {
+                mg -= half_open ? 12 : 7;
+                eg -= 10;
+            }
         }
-        /* Connected / Phalanx */
-        bool defended = (wp_att & sbb) != 0;
-        bool phalanx  = (wp & RANK_BB[r] & ADJ_FILES_BB[f]) != 0;
+
         if (defended || phalanx) {
-            int bonus = (r >= 4) ? (r * 4) : (r * 2);
-            mg += bonus; eg += bonus;
+            mg += CONNECTED_MG[r];
+            eg += CONNECTED_EG[r];
         }
-        /* True passed pawn */
-        if ((PASSED_MASK[WHITE][sq] & bp) == 0) {
+
+        /* True passed pawn vs Candidate passed pawn */
+        if ((PASSED_MASK[WHITE][sq] & bp) == 0 && !doubled) {
             mg += PASSED_MG[r];
             eg += PASSED_EG[r];
             if (defended) { mg += 10; eg += 18; }
-            pf[WHITE] |= (uint8_t)(1u << f);
+            pbb[WHITE] |= sbb;
+        } else if (!doubled && (bp & file_ahead) == 0) {
+            int helpers  = bb_popcount(wp & ADJ_FILES_BB[f] & ranks_le);
+            int sentries = bb_popcount(bp & ADJ_FILES_BB[f] & ranks_gt);
+            if (helpers >= sentries && helpers > 0) {
+                mg += CANDIDATE_MG[r];
+                eg += CANDIDATE_EG[r];
+            }
         }
     }
 
@@ -231,37 +267,73 @@ static void eval_pawns_bb(Engine *e, int *out_mg, int *out_eg, uint8_t passed_fi
         int r = sq >> 3, f = sq & 7;
         int rel_r = 7 - r;
         Bitboard sbb = sq_bb(sq);
+        Bitboard ranks_lt = (UINT64_C(1) << (r * 8)) - 1;
+        Bitboard ranks_ge = ~ranks_lt;
+        Bitboard file_ahead = FILE_BB[f] & ranks_lt;
+        bool half_open = (FILE_BB[f] & wp) == 0;
+        bool doubled   = (bp & file_ahead) != 0;
+        bool isolated  = (bp & ADJ_FILES_BB[f]) == 0;
+        bool defended  = (bp_att & sbb) != 0;
+        bool phalanx   = (bp & RANK_BB[r] & ADJ_FILES_BB[f]) != 0;
 
-        if (bp & (FILE_BB[f] & ~sbb) & ((UINT64_C(1) << sq) - 1)) {
+        if (doubled) {
             mg += 12; eg += 22;
         }
-        if ((bp & ADJ_FILES_BB[f]) == 0) {
-            mg += 14; eg += 16;
+        if (isolated) {
+            mg += half_open ? 16 : 12;
+            eg += 16;
+        } else if (!defended && !phalanx && (bp & ADJ_FILES_BB[f] & ranks_ge) == 0) {
+            Bitboard stop_bb = sq_bb(sq - 8);
+            if (wp_att & stop_bb) {
+                mg += half_open ? 12 : 7;
+                eg += 10;
+            }
         }
-        bool defended = (bp_att & sbb) != 0;
-        bool phalanx  = (bp & RANK_BB[r] & ADJ_FILES_BB[f]) != 0;
+
         if (defended || phalanx) {
-            int bonus = (rel_r >= 4) ? (rel_r * 4) : (rel_r * 2);
-            mg -= bonus; eg -= bonus;
+            mg -= CONNECTED_MG[rel_r];
+            eg -= CONNECTED_EG[rel_r];
         }
-        if ((PASSED_MASK[BLACK][sq] & wp) == 0) {
+
+        if ((PASSED_MASK[BLACK][sq] & wp) == 0 && !doubled) {
             mg -= PASSED_MG[rel_r];
             eg -= PASSED_EG[rel_r];
             if (defended) { mg -= 10; eg -= 18; }
-            pf[BLACK] |= (uint8_t)(1u << f);
+            pbb[BLACK] |= sbb;
+        } else if (!doubled && (wp & file_ahead) == 0) {
+            int helpers  = bb_popcount(bp & ADJ_FILES_BB[f] & ranks_ge);
+            int sentries = bb_popcount(wp & ADJ_FILES_BB[f] & ranks_lt);
+            if (helpers >= sentries && helpers > 0) {
+                mg -= CANDIDATE_MG[rel_r];
+                eg -= CANDIDATE_EG[rel_r];
+            }
         }
     }
 
+    /* Connected passed pawns bonus (adjacent files both have passed pawns) */
+    Bitboard wconn = pbb[WHITE] & (shift_east(pbb[WHITE]) | shift_west(pbb[WHITE]));
+    while (wconn) {
+        int r = bb_pop_lsb(&wconn) >> 3;
+        mg += r * 2;
+        eg += r * 4;
+    }
+    Bitboard bconn = pbb[BLACK] & (shift_east(pbb[BLACK]) | shift_west(pbb[BLACK]));
+    while (bconn) {
+        int rel_r = 7 - (bb_pop_lsb(&bconn) >> 3);
+        mg -= rel_r * 2;
+        eg -= rel_r * 4;
+    }
+
     entry->key = ph;
+    entry->passed_bb[0] = pbb[0];
+    entry->passed_bb[1] = pbb[1];
     entry->mg  = (int16_t)mg;
     entry->eg  = (int16_t)eg;
-    entry->passed_files[0] = pf[0];
-    entry->passed_files[1] = pf[1];
 
     *out_mg += mg;
     *out_eg += eg;
-    passed_files[0] = pf[0];
-    passed_files[1] = pf[1];
+    passed_bb[0] = pbb[0];
+    passed_bb[1] = pbb[1];
 }
 
 int16_t eval_position(Engine *e) {
@@ -286,8 +358,8 @@ int16_t eval_position(Engine *e) {
     int king_att_wgt[2] = { 0, 0 };
 
     /* 2. Cached Bitboard Pawn Structure */
-    uint8_t passed_files[2] = { 0, 0 };
-    eval_pawns_bb(e, &mg, &eg, passed_files);
+    Bitboard passed_bb[2] = { 0, 0 };
+    eval_pawns_bb(e, &mg, &eg, passed_bb);
 
     /* Pawn material & PSTs */
     Bitboard b = wp;
@@ -391,9 +463,6 @@ int16_t eval_position(Engine *e) {
                     eg += sign * 28;
                 }
             }
-            if ((passed_files[c] | passed_files[opp]) & (1u << f)) {
-                eg += sign * 14;
-            }
         }
 
         /* Queens */
@@ -413,31 +482,124 @@ int16_t eval_position(Engine *e) {
         }
     }
 
-    /* 4. King Pawn Shield & Quadratic Attack-Zone Safety (MG) */
-    if (e->bb[BLACK][PT_QUEEN]) {
-        int wr = wk >> 3, wf = wk & 7;
-        if (wr <= 1 && (wf <= 2 || wf >= 5)) {
-            Bitboard shield_files = FILE_BB[wf] | ADJ_FILES_BB[wf];
-            int s2 = bb_popcount(wp & shield_files & RANK_BB[1]);
-            int s3 = bb_popcount(wp & shield_files & RANK_BB[2]);
-            mg += s2 * 14 + s3 * 7 - (3 - (s2 + s3 > 3 ? 3 : s2 + s3)) * 18;
-        }
-        if (king_att_cnt[BLACK] >= 2) {
-            int w = king_att_wgt[BLACK];
-            mg -= (w * w * 3) / 2;
+    /* 3b. Dynamic Passed-Pawn Evaluation (only runs when passed pawns exist!) */
+    if (passed_bb[WHITE] | passed_bb[BLACK]) {
+        for (uint8_t c = 0; c < 2; c++) {
+            Bitboard pb = passed_bb[c];
+            if (!pb) continue;
+            uint8_t opp = c ^ 1u;
+            int sign = (c == WHITE) ? 1 : -1;
+            int own_k = e->king_sq[c];
+            int opp_k = e->king_sq[opp];
+            Bitboard opp_pa = (c == WHITE) ? bp_att : wp_att;
+            while (pb) {
+                int sq    = bb_pop_lsb(&pb);
+                int r     = sq >> 3;
+                int f     = sq & 7;
+                int rel_r = (c == WHITE) ? r : (7 - r);
+                int stop_sq = (c == WHITE) ? (sq + 8) : (sq - 8);
+                Bitboard stop_bb = sq_bb(stop_sq);
+                Bitboard front_span = (c == WHITE)
+                    ? (FILE_BB[f] & ~((UINT64_C(1) << ((r + 1) * 8)) - 1))
+                    : (FILE_BB[f] & ((UINT64_C(1) << (r * 8)) - 1));
+                Bitboard rear_span = (c == WHITE)
+                    ? (FILE_BB[f] & ((UINT64_C(1) << (r * 8)) - 1))
+                    : (FILE_BB[f] & ~((UINT64_C(1) << ((r + 1) * 8)) - 1));
+
+                /* Rook behind / in front of passed pawn */
+                if (e->bb[c][PT_ROOK] & rear_span) {
+                    mg += sign * 8;
+                    eg += sign * 22;
+                } else if (e->bb[c][PT_ROOK] & front_span) {
+                    eg += sign * 6;
+                }
+                if (e->bb[opp][PT_ROOK] & rear_span) {
+                    mg -= sign * 4;
+                    eg -= sign * 16;
+                }
+
+                if (rel_r >= 3) {
+                    int rw = rel_r - 2;
+                    /* King proximity (EG) */
+                    int own_d = chebyshev_dist(own_k, stop_sq);
+                    int opp_d = chebyshev_dist(opp_k, stop_sq);
+                    eg += sign * (opp_d * 3 - own_d * 2) * rw;
+
+                    /* Blockaded vs Free-to-advance */
+                    if (occ & stop_bb) {
+                        if (e->occ[opp] & stop_bb) {
+                            mg -= sign * (rw * 3);
+                            eg -= sign * (rw * 6);
+                        }
+                    } else if ((opp_pa & stop_bb) == 0) {
+                        mg += sign * (rw * 2);
+                        eg += sign * (rw * 5);
+                        if ((front_span & e->occ[opp]) == 0) {
+                            eg += sign * (rw * 4);
+                        }
+                    }
+                }
+
+                /* Rule of the Square (unstoppable pawn in pawn endgames) */
+                if (e->non_pawn_mat[opp] == 0 && (front_span & occ) == 0) {
+                    int promo_sq = (c == WHITE) ? (56 + f) : f;
+                    int steps = (7 - rel_r) - (rel_r == 1 ? 1 : 0);
+                    int opp_kd = chebyshev_dist(opp_k, promo_sq) - (e->stm == opp ? 1 : 0);
+                    if (steps < opp_kd) {
+                        eg += sign * (280 + rel_r * 25);
+                    }
+                }
+            }
         }
     }
-    if (e->bb[WHITE][PT_QUEEN]) {
-        int br = bk >> 3, bf = bk & 7;
-        if (br >= 6 && (bf <= 2 || bf >= 5)) {
-            Bitboard shield_files = FILE_BB[bf] | ADJ_FILES_BB[bf];
-            int s7 = bb_popcount(bp & shield_files & RANK_BB[6]);
-            int s6 = bb_popcount(bp & shield_files & RANK_BB[5]);
-            mg -= s7 * 14 + s6 * 7 - (3 - (s7 + s6 > 3 ? 3 : s7 + s6)) * 18;
+
+    /* 4. King Safety: Castled Pawn Shield, Enemy Pawn Storm, Open Files & Attack Zone */
+    for (uint8_t c = 0; c < 2; c++) {
+        uint8_t opp = c ^ 1u;
+        if (!e->bb[opp][PT_QUEEN]) continue;
+        int sign = (c == WHITE) ? 1 : -1;
+        int ksq  = e->king_sq[c];
+        int kr   = ksq >> 3;
+        int kf   = ksq & 7;
+        Bitboard own_p = (c == WHITE) ? wp : bp;
+        Bitboard opp_p = (c == WHITE) ? bp : wp;
+
+        int rel_kr = (c == WHITE) ? kr : (7 - kr);
+        if (rel_kr <= 1 && (kf <= 2 || kf >= 5)) {
+            int center_f = (kf < 1) ? 1 : (kf > 6 ? 6 : kf);
+            int ks_mg    = 0;
+
+            for (int f = center_f - 1; f <= center_f + 1; f++) {
+                Bitboard own_f = own_p & FILE_BB[f];
+                Bitboard opp_f = opp_p & FILE_BB[f];
+
+                if (own_f) {
+                    int psq = (c == WHITE) ? bb_lsb(own_f) : bb_msb(own_f);
+                    int pr  = (c == WHITE) ? (psq >> 3) : (7 - (psq >> 3));
+                    if (pr == 1)      ks_mg += 14;
+                    else if (pr == 2) ks_mg += 7;
+                    else              ks_mg -= 10;
+                } else {
+                    ks_mg -= (opp_f == 0) ? 18 : 12;
+                }
+
+                /* Enemy pawn storm on castled king's 3 files */
+                if (opp_f) {
+                    int epsq = (c == WHITE) ? bb_lsb(opp_f) : bb_msb(opp_f);
+                    int epr  = (c == WHITE) ? (epsq >> 3) : (7 - (epsq >> 3));
+                    if (epr >= 2 && epr <= 4) {
+                        ks_mg -= STORM_PEN[epr];
+                    }
+                }
+            }
+            mg += sign * ks_mg;
         }
-        if (king_att_cnt[WHITE] >= 2) {
-            int w = king_att_wgt[WHITE];
-            mg += (w * w * 3) / 2;
+
+        if (king_att_cnt[opp] >= 2) {
+            int w = king_att_wgt[opp];
+            int pen = (w * w * 3) / 2;
+            if (pen > 240) pen = 240;
+            mg -= sign * pen;
         }
     }
 

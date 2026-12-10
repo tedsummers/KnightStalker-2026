@@ -1,5 +1,6 @@
 #include "knightstalker.h"
 #include <ctype.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -698,4 +699,54 @@ bool is_insufficient_material(const Engine *e) {
         if (wc == bc) return true;
     }
     return false;
+}
+
+void board_to_fen(const Engine *e, char *buf, size_t cap) {
+    static const char PC_CHARS[16] = {
+        '.', 'P', 'N', 'B', 'R', 'Q', 'K', '.',
+        '.', 'p', 'n', 'b', 'r', 'q', 'k', '.'
+    };
+    if (!buf || cap < 16) return;
+    size_t pos = 0;
+
+    for (int r = 7; r >= 0 && pos + 4 < cap; r--) {
+        int empty = 0;
+        for (int f = 0; f < 8; f++) {
+            uint8_t pc = e->board[(r << 3) | f];
+            if (pc == NO_PIECE) {
+                empty++;
+            } else {
+                if (empty > 0) {
+                    buf[pos++] = (char)('0' + empty);
+                    empty = 0;
+                }
+                buf[pos++] = PC_CHARS[pc & 15u];
+            }
+        }
+        if (empty > 0) buf[pos++] = (char)('0' + empty);
+        if (r > 0) buf[pos++] = '/';
+    }
+
+    char cast[5];
+    int ci = 0;
+    if (e->castling & CR_WK) cast[ci++] = 'K';
+    if (e->castling & CR_WQ) cast[ci++] = 'Q';
+    if (e->castling & CR_BK) cast[ci++] = 'k';
+    if (e->castling & CR_BQ) cast[ci++] = 'q';
+    if (ci == 0) cast[ci++] = '-';
+    cast[ci] = '\0';
+
+    char ep[4];
+    if (e->ep_sq < 64u) {
+        ep[0] = (char)('a' + sq_file(e->ep_sq));
+        ep[1] = (char)('1' + sq_rank(e->ep_sq));
+        ep[2] = '\0';
+    } else {
+        ep[0] = '-';
+        ep[1] = '\0';
+    }
+
+    int fullmove = 1 + (e->game_ply / 2);
+    snprintf(buf + pos, cap - pos, " %c %s %s %d %d",
+             (e->stm == WHITE) ? 'w' : 'b', cast, ep, e->halfmove_clock, fullmove);
 }

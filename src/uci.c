@@ -310,7 +310,99 @@ static void handle_setoption(Engine *e, char *line) {
         e->opt_syzygy_probe_limit = lim;
     } else if (ks_strcasecmp(name, "Syzygy50MoveRule") == 0) {
         e->opt_syzygy_50_move_rule = (ks_strcasecmp(val, "true") == 0);
+    } else if (ks_strcasecmp(name, "FelicityPath") == 0) {
+        int n = felicity_init(val);
+        ks_mutex_lock(&g_out_mtx);
+        if (n > 0) {
+            fprintf(stdout, "info string Loaded Felicity DTM tablebases (%d endgames)\n", n);
+        } else if (!felicity_available()) {
+            fputs("info string Felicity DTM support not compiled in this build\n", stdout);
+        } else {
+            fputs("info string Felicity DTM tablebases cleared or none found\n", stdout);
+        }
+        fflush(stdout);
+        ks_mutex_unlock(&g_out_mtx);
+    } else if (ks_strcasecmp(name, "FelicityRootProbe") == 0) {
+        e->opt_felicity_root_probe = (ks_strcasecmp(val, "true") == 0);
     }
+}
+
+static void handle_felicity_check(Engine *e, char *line) {
+    char *arg = line + 8;
+    while (*arg && isspace((unsigned char)*arg)) arg++;
+    arg = trim_whitespace(arg);
+
+    char fen[128];
+    int hm = e->halfmove_clock;
+    Engine tmp;
+    const Engine *target = e;
+
+    if (*arg != '\0') {
+        memset(&tmp, 0, sizeof(tmp));
+        if (!board_set_fen(&tmp, arg)) {
+            ks_mutex_lock(&g_out_mtx);
+            fputs("info string Felicity check: invalid FEN\n", stdout);
+            fflush(stdout);
+            ks_mutex_unlock(&g_out_mtx);
+            return;
+        }
+        target = &tmp;
+        hm = tmp.halfmove_clock;
+        snprintf(fen, sizeof(fen), "%s", arg);
+    } else {
+        board_to_fen(e, fen, sizeof(fen));
+    }
+
+    if (felicity_num_tables() <= 0) {
+        ks_mutex_lock(&g_out_mtx);
+        fputs("info string Felicity check: no tables loaded (setoption name FelicityPath value <dir>)\n", stdout);
+        fflush(stdout);
+        ks_mutex_unlock(&g_out_mtx);
+        return;
+    }
+
+    int pieces = bb_popcount(target->occ_all);
+    FelicityResult fr;
+    if (!felicity_probe(fen, hm, true, &fr) || !fr.valid) {
+        ks_mutex_lock(&g_out_mtx);
+        fprintf(stdout, "info string Felicity check: position not in tables (%d pieces)\n", pieces);
+        fflush(stdout);
+        ks_mutex_unlock(&g_out_mtx);
+        return;
+    }
+
+    ks_mutex_lock(&g_out_mtx);
+    if (fr.wdl > 0) {
+        fprintf(stdout,
+                "info string Felicity DTM: Mate in %d (%d plies) | 50-move: %s (hm=%d) | best: %s\n",
+                fr.dtm_moves, fr.dtm_plies, fr.fifty_safe ? "safe" : "exceeds-50-move-rule",
+                hm, fr.best_move[0] ? fr.best_move : "(none)");
+    } else if (fr.wdl < 0) {
+        fprintf(stdout,
+                "info string Felicity DTM: Mated in %d (%d plies) | 50-move: %s (hm=%d) | best: %s\n",
+                fr.dtm_moves, fr.dtm_plies, fr.fifty_safe ? "safe" : "exceeds-50-move-rule",
+                hm, fr.best_move[0] ? fr.best_move : "(none)");
+    } else {
+        fprintf(stdout,
+                "info string Felicity DTM: Draw | best: %s\n",
+                fr.best_move[0] ? fr.best_move : "(none)");
+    }
+    if (fr.pv_len > 0) {
+        fprintf(stdout, "info string Felicity PV (%d plies): %s\n", fr.pv_len, fr.pv);
+    }
+    if (syzygy_largest() > 0 && pieces <= (int)syzygy_largest() && target->castling == 0) {
+        Move syz_mv = MOVE_NONE;
+        int16_t syz_sc = 0;
+        int syz_dtz = 0;
+        if (syzygy_probe_root(target, &syz_mv, &syz_sc, &syz_dtz)) {
+            char smv[8];
+            move_to_uci(syz_mv, smv);
+            fprintf(stdout, "info string Syzygy compare: best=%s dtz=%d score=%dcp\n",
+                    smv, syz_dtz, (int)syz_sc);
+        }
+    }
+    fflush(stdout);
+    ks_mutex_unlock(&g_out_mtx);
 }
 
 static void handle_go(Engine *e, char *line) {
@@ -512,6 +604,8 @@ void uci_loop(void) {
                     "option name SyzygyProbeDepth type spin default 1 min 1 max 100\n"
                     "option name Syzygy50MoveRule type check default true\n"
                     "option name SyzygyProbeLimit type spin default 7 min 0 max 7\n"
+                    "option name FelicityPath type string default <empty>\n"
+                    "option name FelicityRootProbe type check default false\n"
                     "option name Clear Hash type button\n"
                     "uciok\n",
                     MAX_HASH_MB, MAX_THREADS);
@@ -532,6 +626,9 @@ void uci_loop(void) {
             handle_position(&engine, line);
         } else if (is_go_cmd(line)) {
             handle_go(&engine, line);
+        } else if (ks_strncasecmp(line, "felicity", 8) == 0 &&
+                   (line[8] == '\0' || isspace((unsigned char)line[8]))) {
+            handle_felicity_check(&engine, line);
         } else if (strcmp(line, "quit") == 0) {
             free(line);
             break;
@@ -548,6 +645,7 @@ void uci_loop(void) {
     ks_mutex_unlock(&g_q_mtx);
 
     ks_thread_join(reader);
+    felicity_free();
     syzygy_free();
     tt_free(&g_tt);
 }
@@ -648,6 +746,52 @@ int main(int argc, char **argv) {
         if (dt < 1) dt = 1;
         printf("perft(%d) = %" PRIu64 " nodes (%" PRId64 " ms, %" PRIu64 " nps)\n",
                depth, nodes, dt, (uint64_t)((nodes * UINT64_C(1000)) / (uint64_t)dt));
+        return 0;
+    }
+
+    if (argc >= 3 && strcmp(argv[1], "--felicity") == 0) {
+        if (!felicity_available()) {
+            fprintf(stderr, "Felicity DTM support is not compiled in this build.\n");
+            return 1;
+        }
+        int n = felicity_init(argv[2]);
+        if (n <= 0) {
+            fprintf(stderr, "No Felicity tables found in: %s\n", argv[2]);
+            return 1;
+        }
+        printf("Loaded %d Felicity DTM endgames from %s\n", n, argv[2]);
+        const char *default_fens[] = {
+            "8/8/8/1p6/5P2/8/2k2PK1/8 w - - 0 1",
+            "8/8/8/8/8/3k4/3p4/3K4 b - - 0 1",
+            "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1",
+        };
+        int count = (argc >= 4) ? 1 : 3;
+        for (int i = 0; i < count; i++) {
+            const char *fen = (argc >= 4) ? argv[3] : default_fens[i];
+            Engine tmp;
+            memset(&tmp, 0, sizeof(tmp));
+            int hm = 0;
+            if (board_set_fen(&tmp, fen)) hm = tmp.halfmove_clock;
+            FelicityResult fr;
+            if (felicity_probe(fen, hm, true, &fr) && fr.valid) {
+                printf("FEN: %s\n", fen);
+                if (fr.wdl > 0) {
+                    printf("  DTM: Mate in %d (%d plies) | 50-move: %s | best: %s\n",
+                           fr.dtm_moves, fr.dtm_plies, fr.fifty_safe ? "safe" : "exceeds-50-move", fr.best_move);
+                } else if (fr.wdl < 0) {
+                    printf("  DTM: Mated in %d (%d plies) | 50-move: %s | best: %s\n",
+                           fr.dtm_moves, fr.dtm_plies, fr.fifty_safe ? "safe" : "exceeds-50-move", fr.best_move);
+                } else {
+                    printf("  DTM: Draw | best: %s\n", fr.best_move);
+                }
+                if (fr.pv_len > 0) {
+                    printf("  PV (%d plies): %s\n", fr.pv_len, fr.pv);
+                }
+            } else {
+                printf("FEN: %s -> not found in tables\n", fen);
+            }
+        }
+        felicity_free();
         return 0;
     }
 
