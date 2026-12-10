@@ -1,6 +1,6 @@
 # KnightStalker 2026
 
-A fast, standalone **pure 64-square magic-bitboard ISO C23 UCI chess engine** for **Linux (64/32-bit)**, **Windows (64/32-bit)**, **macOS (Apple Silicon & Intel)**, and **Android (Open Exchange / OEX APK)**.
+A fast, standalone **pure 64-square magic-bitboard ISO C23 UCI chess engine** for **Linux (64/32-bit)**, **Windows (64/32-bit)**, **macOS (Apple Silicon & Intel)**, and **Android (Open Exchange / OEX APK)**. A modernized version of the original KnightStalker, aka Quest / Fritz 1.0 created by Marty Hirsh. This version was made possible due to the use of A.I. (Google Gemini) under the directions of Ted Summers.
 
 ---
 
