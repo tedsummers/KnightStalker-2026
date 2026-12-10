@@ -1,0 +1,16 @@
+# Build artifacts
+build/
+pgo_prof/
+*.o
+*.idsig
+*.keystore
+
+# Compiled binaries (distributed via GitHub Releases)
+knightstalker2026-x86_64
+knightstalker2026-x86
+knightstalker2026-asan
+knightstalker2026-android-arm64
+knightstalker2026-android-armv7
+knightstalker2026-android-x86_64
+knightstalker2026-android-x86
+knightstalker2026-android-oex.apk

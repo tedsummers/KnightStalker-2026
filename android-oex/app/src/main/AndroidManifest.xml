@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.knightstalker2026.uci">
+
+    <application
+        android:label="KnightStalker 2026"
+        android:allowBackup="false"
+        android:extractNativeLibs="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="intent.chess.provider.ENGINE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data
+                android:name="chess.provider.engine.authority"
+                android:value="com.knightstalker2026.uci.KnightStalkerProvider" />
+        </activity>
+
+        <provider
+            android:name=".KnightStalkerProvider"
+            android:authorities="com.knightstalker2026.uci.KnightStalkerProvider"
+            android:exported="true" />
+
+    </application>
+</manifest>

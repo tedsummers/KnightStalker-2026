@@ -1,0 +1,1043 @@
+#define _POSIX_C_SOURCE 200809L
+#include "knightstalker.h"
+#include <math.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+/* ---- LMR Table (128x64: zero artificial depth cap up to MAX_PLY!) ---- */
+static int8_t         LMR_TABLE[MAX_PLY][64];
+static pthread_once_t LMR_ONCE = PTHREAD_ONCE_INIT;
+
+static void init_lmr_table(void) {
+    for (int d = 0; d < MAX_PLY; d++) {
+        for (int m = 0; m < 64; m++) {
+            if (d == 0 || m == 0) {
+                LMR_TABLE[d][m] = 0;
+            } else {
+                int r = (int)(0.75 + log((double)d) * log((double)m) / 2.25);
+                LMR_TABLE[d][m] = (int8_t)(r > 0 ? r : 0);
+            }
+        }
+    }
+}
+
+int64_t now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000LL);
+}
+
+void move_to_uci(Move m, char out[8]) {
+    if (m == MOVE_NONE) {
+        strcpy(out, "0000");
+        return;
+    }
+    int f = move_from(m);
+    int t = move_to(m);
+    out[0] = (char)('a' + sq_file(f));
+    out[1] = (char)('1' + sq_rank(f));
+    out[2] = (char)('a' + sq_file(t));
+    out[3] = (char)('1' + sq_rank(t));
+    if (move_is_promo(m)) {
+        static const char promo_ch[4] = { 'n', 'b', 'r', 'q' };
+        out[4] = promo_ch[move_flags(m) & 3u];
+        out[5] = '\0';
+    } else {
+        out[4] = '\0';
+    }
+}
+
+bool parse_uci_move(const Engine *e, const char *str, Move *out_move) {
+    if (!str) return false;
+    size_t len = strlen(str);
+    if (len != 4 && len != 5) return false;
+    if (str[0] < 'a' || str[0] > 'h' || str[1] < '1' || str[1] > '8' ||
+        str[2] < 'a' || str[2] > 'h' || str[3] < '1' || str[3] > '8') {
+        return false;
+    }
+    int from = sq_make(str[1] - '1', str[0] - 'a');
+    int to   = sq_make(str[3] - '1', str[2] - 'a');
+    uint8_t wanted_promo = PT_NONE;
+    if (len == 5) {
+        switch (str[4]) {
+        case 'n': case 'N': wanted_promo = PT_KNIGHT; break;
+        case 'b': case 'B': wanted_promo = PT_BISHOP; break;
+        case 'r': case 'R': wanted_promo = PT_ROOK;   break;
+        case 'q': case 'Q': wanted_promo = PT_QUEEN;  break;
+        default: return false;
+        }
+    }
+
+    Move legal[MAX_MOVES];
+    int n = gen_legal_moves(e, legal);
+    for (int i = 0; i < n; i++) {
+        Move m = legal[i];
+        if (move_from(m) != from || move_to(m) != to) continue;
+        if (move_is_promo(m)) {
+            if (wanted_promo == PT_NONE) {
+                if (move_promo_pt(m) == PT_QUEEN) { *out_move = m; return true; }
+            } else if (move_promo_pt(m) == wanted_promo) {
+                *out_move = m;
+                return true;
+            }
+        } else if (wanted_promo == PT_NONE) {
+            *out_move = m;
+            return true;
+        }
+    }
+    return false;
+}
+
+void search_clear_all(Engine *e) {
+    memset(e->countermove, 0, sizeof(e->countermove));
+    memset(e->butterfly,   0, sizeof(e->butterfly));
+    memset(e->cap_hist,    0, sizeof(e->cap_hist));
+    memset(e->cont_hist,   0, sizeof(e->cont_hist));
+    memset(e->follow_hist, 0, sizeof(e->follow_hist));
+    memset(e->pawn_tt,     0, sizeof(e->pawn_tt));
+    for (int i = 0; i < PLY_STACK_SIZE; i++) {
+        e->stack[i].killer1       = MOVE_NONE;
+        e->stack[i].killer2       = MOVE_NONE;
+        e->stack[i].excluded_move = MOVE_NONE;
+        e->stack[i].cur_move      = MOVE_NONE;
+        e->stack[i].static_eval   = SCORE_NONE;
+    }
+    memset(e->pv_len, 0, sizeof(e->pv_len));
+    e->root_pv_len = 0;
+}
+
+/* ---- Fast Countdown Abort Check ---- */
+static inline bool check_abort_fast(Engine *e) {
+    if (KS_UNLIKELY(e->abort_search)) return true;
+    if (KS_LIKELY(--e->time_cnt > 0)) return false;
+    e->time_cnt = 2048;
+
+    if (e->external_stop && atomic_load_explicit(e->external_stop, memory_order_acquire)) {
+        e->abort_search = true;
+        if (e->smp_stop) atomic_store_explicit(e->smp_stop, true, memory_order_release);
+        return true;
+    }
+    if (e->smp_stop && atomic_load_explicit(e->smp_stop, memory_order_acquire)) {
+        e->abort_search = true;
+        return true;
+    }
+    if (e->thread_id == 0) {
+        if (e->pondering && e->ponderhit_flag &&
+            atomic_load_explicit(e->ponderhit_flag, memory_order_acquire)) {
+            e->pondering = false;
+            e->time_start_ms = now_ms();
+        }
+        if (e->cur_depth > 1) {
+            if (e->node_limit > 0) {
+                uint64_t total = e->shared_nodes
+                    ? (atomic_load_explicit(e->shared_nodes, memory_order_relaxed) + e->nodes)
+                    : e->nodes;
+                if (total >= e->node_limit) {
+                    e->abort_search = true;
+                    if (e->smp_stop) atomic_store_explicit(e->smp_stop, true, memory_order_release);
+                    return true;
+                }
+            }
+            if (e->time_limited && !e->pondering) {
+                int64_t elapsed = now_ms() - e->time_start_ms;
+                if (elapsed >= e->hard_limit_ms) {
+                    e->abort_search = true;
+                    if (e->smp_stop) atomic_store_explicit(e->smp_stop, true, memory_order_release);
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+static inline void update_pv(Engine *e, int ply, Move mv) {
+    if (ply >= MAX_PLY) return;
+    e->pv_table[ply][0] = mv;
+    int clen = (ply + 1 < MAX_PLY) ? e->pv_len[ply + 1] : 0;
+    if (clen > MAX_PLY - 1 - ply) clen = MAX_PLY - 1 - ply;
+    for (int i = 0; i < clen; i++) {
+        e->pv_table[ply][i + 1] = e->pv_table[ply + 1][i];
+    }
+    e->pv_len[ply] = (uint8_t)(clen + 1);
+}
+
+static inline void hist_gravity(int16_t *entry, int bonus) {
+    int v = *entry;
+    int abs_b = bonus < 0 ? -bonus : bonus;
+    v += bonus - (v * abs_b) / 16384;
+    if (v > 16000)  v = 16000;
+    if (v < -16000) v = -16000;
+    *entry = (int16_t)v;
+}
+
+static inline int mvv_lva_score(const Engine *e, Move m) {
+    uint8_t vpt = move_is_ep(m) ? PT_PAWN
+                : (e->board[move_to(m)] != NO_PIECE ? pc_type(e->board[move_to(m)]) : PT_NONE);
+    uint8_t apt = pc_type(e->board[move_from(m)]);
+    int v = SEE_PIECE_VAL[vpt] * 10 - (SEE_PIECE_VAL[apt] / 10);
+    if (move_is_promo(m)) {
+        uint8_t ppt = move_promo_pt(m);
+        v += (ppt == PT_QUEEN) ? 9000 : ((ppt == PT_KNIGHT) ? 3000 : 2000);
+    }
+    return v;
+}
+
+static inline Move pick_best_move(Move *moves, int32_t *scores, int start, int count) {
+    int best_i = start;
+    int32_t best_s = scores[start];
+    for (int i = start + 1; i < count; i++) {
+        if (scores[i] > best_s) {
+            best_s = scores[i];
+            best_i = i;
+        }
+    }
+    if (best_i != start) {
+        Move tm = moves[start]; moves[start] = moves[best_i]; moves[best_i] = tm;
+        int32_t ts = scores[start]; scores[start] = scores[best_i]; scores[best_i] = ts;
+    }
+    return moves[start];
+}
+
+/* ---- Quiescence Search (TT + Stand-Pat + Delta + Pre-Make Bitboard SEE) ---- */
+static int16_t qsearch(Engine *e, int ply, int16_t alpha, int16_t beta, bool in_check) {
+    if (check_abort_fast(e)) return 0;
+    if (ply + 1 > e->seldepth) e->seldepth = ply + 1;
+    if (ply >= MAX_PLY - 1) return eval_position(e);
+
+    if (e->halfmove_clock >= 100 || is_repetition(e, ply) || is_insufficient_material(e)) {
+        return 0;
+    }
+
+    bool pv_node = (beta - alpha > 1);
+    int16_t orig_alpha = alpha;
+
+    TTProbeResult tte;
+    Move tt_move = MOVE_NONE;
+    bool tt_hit = tt_probe(e->tt, e->hash, ply, &tte);
+    if (tt_hit) {
+        tt_move = tte.move;
+        if (!pv_node) {
+            if (tte.bound == TT_EXACT) return tte.score;
+            if (tte.bound == TT_LOWER && tte.score >= beta) return tte.score;
+            if (tte.bound == TT_UPPER && tte.score <= alpha) return tte.score;
+        }
+    }
+
+    int16_t stand_pat = -SCORE_INF;
+    int16_t best_score = -SCORE_INF;
+    if (!in_check) {
+        stand_pat = (tt_hit && tte.static_eval != TT_EVAL_NONE) ? tte.static_eval : eval_position(e);
+        best_score = stand_pat;
+        if (stand_pat >= beta) return stand_pat;
+        if (stand_pat > alpha) alpha = stand_pat;
+    }
+
+    Move *moves = &e->move_pool[ply * MAX_MOVES];
+    int32_t *scores = &e->score_pool[ply * MAX_MOVES];
+    int count = in_check ? gen_legal_moves(e, moves) : gen_captures(e, moves);
+    Bitboard pinned = in_check ? 0 : pinned_pieces(e, e->stm);
+
+    for (int i = 0; i < count; i++) {
+        Move m = moves[i];
+        if (tt_move != MOVE_NONE && m == tt_move) {
+            scores[i] = 1000000;
+        } else if (move_is_tactical(m)) {
+            scores[i] = 500000 + mvv_lva_score(e, m);
+        } else {
+            scores[i] = e->butterfly[e->stm][move_from(m)][move_to(m)];
+        }
+    }
+
+    Move best_move = MOVE_NONE;
+    int legal_moves = 0;
+
+    for (int i = 0; i < count; i++) {
+        Move mv = pick_best_move(moves, scores, i, count);
+
+        if (!in_check) {
+            if (!is_move_legal(e, mv, pinned)) continue;
+
+            uint8_t vpt = move_is_ep(mv) ? PT_PAWN
+                        : (e->board[move_to(mv)] != NO_PIECE ? pc_type(e->board[move_to(mv)]) : PT_NONE);
+            int delta = SEE_PIECE_VAL[vpt] + (move_is_promo(mv) ? 800 : 0) + 180;
+            if (stand_pat + delta < alpha && e->phase > 2) continue;
+
+            if (mv != tt_move && see_exact(e, mv) < 0) continue;
+        }
+
+        legal_moves++;
+        bool gchk = gives_check(e, mv);
+        do_move(e, ply, mv);
+        int16_t score = (int16_t)(-qsearch(e, ply + 1, (int16_t)(-beta), (int16_t)(-alpha), gchk));
+        undo_move(e, ply, mv);
+
+        if (e->abort_search) return 0;
+
+        if (score > best_score) {
+            best_score = score;
+            best_move  = mv;
+            if (score > alpha) {
+                alpha = score;
+                if (score >= beta) break;
+            }
+        }
+    }
+
+    if (in_check && legal_moves == 0) {
+        return (int16_t)(-SCORE_MATE + ply);
+    }
+
+    uint8_t bound = (best_score >= beta) ? TT_LOWER : (best_score > orig_alpha ? TT_EXACT : TT_UPPER);
+    tt_store(e->tt, e->hash, ply, in_check ? 0 : -1, bound, best_score,
+             in_check ? TT_EVAL_NONE : stand_pat, best_move);
+    return best_score;
+}
+
+/* ---- Main Alpha-Beta Search (PVS + LMR + SE/Multi-Cut + ProbCut + Adaptive NMP + Syzygy) ---- */
+static int16_t negamax(Engine *e, int ply, int depth, int16_t alpha, int16_t beta,
+                       bool in_check, bool allow_null, int root_depth) {
+    if (ply < MAX_PLY) e->pv_len[ply] = 0;
+    if (check_abort_fast(e)) return 0;
+
+    bool root_node = (ply == 0);
+    bool pv_node   = (beta - alpha > 1);
+
+    if (ply + 1 > e->seldepth) e->seldepth = ply + 1;
+
+    if (in_check && ply < MAX_PLY - 4) depth++;
+
+    if (depth <= 0 || ply >= MAX_PLY - 1) {
+        return qsearch(e, ply, alpha, beta, in_check);
+    }
+
+    int p = PLY_BASE + ply;
+    PlyState *st = &e->stack[p];
+    Move excluded = st->excluded_move;
+    bool is_excluded = (excluded != MOVE_NONE);
+
+    if (!root_node) {
+        if (e->halfmove_clock >= 100 || is_repetition(e, ply) || is_insufficient_material(e)) {
+            return 0;
+        }
+        int16_t mate_lo = (int16_t)(-SCORE_MATE + ply);
+        int16_t mate_hi = (int16_t)(SCORE_MATE - ply - 1);
+        if (alpha < mate_lo) alpha = mate_lo;
+        if (beta > mate_hi)  beta  = mate_hi;
+        if (alpha >= beta) return alpha;
+    }
+
+    int16_t orig_alpha = alpha;
+
+    /* 1. Transposition Table Probe */
+    TTProbeResult tte;
+    Move tt_move = MOVE_NONE;
+    bool tt_hit = false;
+    if (!is_excluded) {
+        tt_hit = tt_probe(e->tt, e->hash, ply, &tte);
+        if (tt_hit) {
+            tt_move = tte.move;
+            if (!pv_node && !root_node && tte.depth >= depth) {
+                if (tte.bound == TT_EXACT) return tte.score;
+                if (tte.bound == TT_LOWER && tte.score >= beta) return tte.score;
+                if (tte.bound == TT_UPPER && tte.score <= alpha) return tte.score;
+            }
+        }
+    }
+
+    /* 1b. Syzygy WDL Probe (3-7 pieces, direct zero-conversion Bitboard pass-through) */
+    if (!root_node && !is_excluded && syzygy_largest() > 0 &&
+        depth >= e->opt_syzygy_probe_depth && e->halfmove_clock == 0) {
+        int16_t tb_score = 0;
+        uint8_t tb_bound = TT_NONE;
+        if (syzygy_probe_wdl(e, ply, &tb_score, &tb_bound)) {
+            e->tb_hits++;
+            int tb_depth = (depth + 6 < MAX_PLY - 4) ? (depth + 6) : (MAX_PLY - 4);
+            tt_store(e->tt, e->hash, ply, tb_depth, tb_bound, tb_score, TT_EVAL_NONE, MOVE_NONE);
+            if (tb_bound == TT_EXACT ||
+                (tb_bound == TT_LOWER && tb_score >= beta) ||
+                (tb_bound == TT_UPPER && tb_score <= alpha)) {
+                return tb_score;
+            }
+            if (pv_node) {
+                if (tb_bound == TT_LOWER && tb_score > alpha) alpha = tb_score;
+                else if (tb_bound == TT_UPPER && tb_score < beta) beta = tb_score;
+                if (alpha >= beta) return alpha;
+            }
+        }
+    }
+
+    /* Static evaluation & improving flag */
+    int16_t static_eval = 0;
+    bool improving = false;
+    if (!in_check) {
+        static_eval = (tt_hit && tte.static_eval != TT_EVAL_NONE) ? tte.static_eval : eval_position(e);
+        st->static_eval = static_eval;
+        improving = (ply >= 2 && e->stack[p - 2].static_eval != SCORE_NONE &&
+                     static_eval > e->stack[p - 2].static_eval);
+    } else {
+        st->static_eval = SCORE_NONE;
+    }
+
+    /* 2. Reverse Futility Pruning (Static Null Move) */
+    if (!pv_node && !in_check && !is_excluded && depth <= 7 &&
+        beta < TB_SCORE_WIN - 100 && beta > TB_SCORE_LOSS + 100) {
+        int margin = 75 * depth - (improving ? 20 : 0);
+        if (static_eval - margin >= beta) {
+            return (int16_t)(static_eval - margin);
+        }
+    }
+
+    /* 3. Razoring */
+    if (!pv_node && !in_check && !is_excluded && depth <= 2 && static_eval + 200 * depth <= alpha) {
+        int16_t q = qsearch(e, ply, alpha, beta, false);
+        if (q <= alpha) return q;
+    }
+
+    /* 4. Adaptive Null-Move Pruning (no artificial r > 6 cap at high depth!) */
+    if (!pv_node && !in_check && !is_excluded && allow_null && depth >= 3 &&
+        static_eval >= beta && e->non_pawn_mat[e->stm] > 0 && beta > TB_SCORE_LOSS + 100) {
+        int r = 3 + depth / 4 + ((static_eval - beta) > 200 ? ((static_eval - beta) / 200) : 0);
+        if (r >= depth) r = depth - 1;
+
+        do_null_move(e, ply);
+        int16_t nm_score = (int16_t)(-negamax(e, ply + 1, depth - 1 - r,
+                                              (int16_t)(-beta), (int16_t)(-beta + 1),
+                                              false, false, root_depth));
+        undo_null_move(e, ply);
+
+        if (e->abort_search) return 0;
+        if (nm_score >= beta) {
+            return (nm_score >= TB_SCORE_WIN - 100) ? beta : nm_score;
+        }
+    }
+
+    /* 4b. ProbCut (shallow verification of winning captures at non-PV nodes) */
+    if (!pv_node && !in_check && !is_excluded && depth >= 6 &&
+        beta < TB_SCORE_WIN - 100 && beta > TB_SCORE_LOSS + 100) {
+        int16_t pc_beta = (int16_t)(beta + 220);
+        int pc_depth = depth - 4;
+        if (!(tt_hit && tte.depth >= pc_depth && tte.score < pc_beta)) {
+            if (tt_hit && tte.depth >= pc_depth && tte.bound != TT_UPPER && tte.score >= pc_beta) {
+                return tte.score;
+            }
+            Move *pc_moves = &e->move_pool[ply * MAX_MOVES];
+            int pc_cnt = gen_captures(e, pc_moves);
+            Bitboard pc_pinned = pinned_pieces(e, e->stm);
+            int see_thresh = (int)pc_beta - (int)static_eval;
+            if (see_thresh < 100) see_thresh = 100;
+
+            for (int i = 0; i < pc_cnt; i++) {
+                Move pm = pc_moves[i];
+                if (!is_move_legal(e, pm, pc_pinned)) continue;
+                if (see_exact(e, pm) < see_thresh) continue;
+                bool gchk = gives_check(e, pm);
+                do_move(e, ply, pm);
+                int16_t pc_sc = (int16_t)(-qsearch(e, ply + 1, (int16_t)(-pc_beta),
+                                                   (int16_t)(-pc_beta + 1), gchk));
+                if (pc_sc >= pc_beta && !e->abort_search) {
+                    pc_sc = (int16_t)(-negamax(e, ply + 1, pc_depth, (int16_t)(-pc_beta),
+                                               (int16_t)(-pc_beta + 1), gchk, true, root_depth));
+                }
+                undo_move(e, ply, pm);
+                if (e->abort_search) return 0;
+                if (pc_sc >= pc_beta) {
+                    tt_store(e->tt, e->hash, ply, pc_depth, TT_LOWER, pc_sc, static_eval, pm);
+                    return pc_sc;
+                }
+            }
+        }
+    }
+
+    /* 5. Internal Iterative Reduction (IIR) */
+    if (depth >= 4 && tt_move == MOVE_NONE && !in_check && !is_excluded) {
+        depth--;
+    }
+
+    /* 6. Move Generation & Staged Scoring */
+    int pool_slot = is_excluded ? (ply + MAX_PLY) : ply;
+    Move *moves = &e->move_pool[pool_slot * MAX_MOVES];
+    int32_t *scores = &e->score_pool[pool_slot * MAX_MOVES];
+    int count;
+    Bitboard pinned = 0;
+    if (in_check) {
+        count = gen_legal_moves(e, moves);
+    } else {
+        int n_cap = gen_captures(e, moves);
+        int n_q   = gen_quiets(e, moves + n_cap);
+        count     = n_cap + n_q;
+        pinned    = pinned_pieces(e, e->stm);
+    }
+
+    /* 1-ply countermove/cont_hist + 2-ply follow_hist context */
+    Move prev_mv  = (ply > 0) ? e->stack[p - 1].cur_move : MOVE_NONE;
+    uint8_t prev_pc = (prev_mv != MOVE_NONE) ? e->stack[p - 1].moved_pc : NO_PIECE;
+    int prev_to   = (prev_mv != MOVE_NONE) ? move_to(prev_mv) : 0;
+    Move cm_move  = (prev_mv != MOVE_NONE) ? e->countermove[move_from(prev_mv)][prev_to] : MOVE_NONE;
+
+    Move prev2_mv   = (ply >= 2) ? e->stack[p - 2].cur_move : MOVE_NONE;
+    uint8_t prev2_pc = (prev2_mv != MOVE_NONE) ? e->stack[p - 2].moved_pc : NO_PIECE;
+    int prev2_to    = (prev2_mv != MOVE_NONE) ? move_to(prev2_mv) : 0;
+
+    Move k1 = st->killer1;
+    Move k2 = st->killer2;
+
+    for (int i = 0; i < count; i++) {
+        Move m = moves[i];
+        if (tt_move != MOVE_NONE && m == tt_move) {
+            scores[i] = 2000000;
+        } else if (move_is_tactical(m)) {
+            int see_v  = see_exact(e, m);
+            int mvvlva = mvv_lva_score(e, m);
+            uint8_t vpt = move_is_ep(m) ? PT_PAWN
+                        : (e->board[move_to(m)] != NO_PIECE ? pc_type(e->board[move_to(m)]) : PT_PAWN);
+            int ch = e->cap_hist[e->board[move_from(m)]][move_to(m)][vpt];
+            if (see_v >= 0) scores[i] = 1000000 + mvvlva + ch;
+            else            scores[i] = -200000 + mvvlva + ch;
+        } else if (m == k1) {
+            scores[i] = 900000;
+        } else if (m == k2) {
+            scores[i] = 890000;
+        } else if (m == cm_move && cm_move != MOVE_NONE) {
+            scores[i] = 880000;
+        } else {
+            int mf = move_from(m), mt = move_to(m);
+            int h = e->butterfly[e->stm][mf][mt];
+            if (prev_pc != NO_PIECE)  h += e->cont_hist[prev_pc][prev_to][mt];
+            if (prev2_pc != NO_PIECE) h += e->follow_hist[prev2_pc][prev2_to][mt] / 2;
+            scores[i] = h;
+        }
+    }
+
+    Move quiet_tried[64];
+    int quiet_tried_cnt = 0;
+    Move cap_tried[32];
+    int cap_tried_cnt = 0;
+
+    int16_t best_score = -SCORE_INF;
+    Move best_move = MOVE_NONE;
+    int legal_moves = 0;
+    int quiet_moves = 0;
+
+    for (int i = 0; i < count; i++) {
+        Move mv = pick_best_move(moves, scores, i, count);
+        int32_t m_order_score = scores[i];
+
+        if (is_excluded && mv == excluded) continue;
+        if (!in_check && !is_move_legal(e, mv, pinned)) continue;
+
+        bool tactical  = move_is_tactical(mv);
+        bool is_killer = (!tactical && (mv == k1 || mv == k2));
+
+        /* Pre-make shallow pruning */
+        if (!root_node && !in_check && legal_moves > 0 && best_score > -SCORE_MATE_IN_MAX) {
+            if (!tactical) {
+                if (!pv_node && depth <= 4 && quiet_moves >= (3 + depth * depth) / (improving ? 1 : 2)) {
+                    continue;
+                }
+                if (!pv_node && depth <= 4 && !is_killer && static_eval + 120 * depth <= alpha) {
+                    continue;
+                }
+                if (depth <= 5 && !is_killer && see_exact(e, mv) < -25 * depth * depth) {
+                    continue;
+                }
+            } else {
+                if (!pv_node && depth <= 6 && m_order_score < 0 && see_exact(e, mv) < -60 * depth) {
+                    continue;
+                }
+            }
+        }
+
+        /* 6b. Singular Extensions & Multi-Cut (scales cleanly with 2*root_depth instead of hard ply<=20!) */
+        int extension = 0;
+        if (!root_node && !in_check && !is_excluded && depth >= 8 &&
+            ply < root_depth * 2 && ply < MAX_PLY - 8 &&
+            tt_hit && mv == tt_move &&
+            tte.depth >= depth - 3 && tte.bound != TT_UPPER &&
+            tte.score < TB_SCORE_WIN - 100 && tte.score > TB_SCORE_LOSS + 100) {
+            int32_t sb = (int32_t)tte.score - 3 * depth;
+            if (sb < -SCORE_MATE_IN_MAX + 1) sb = -SCORE_MATE_IN_MAX + 1;
+            int16_t s_beta = (int16_t)sb;
+            int s_depth = (depth - 1) / 2;
+
+            st->excluded_move = mv;
+            int16_t s_score = negamax(e, ply, s_depth, (int16_t)(s_beta - 1), s_beta,
+                                      in_check, true, root_depth);
+            st->excluded_move = MOVE_NONE;
+
+            if (e->abort_search) return 0;
+            if (s_score < s_beta) {
+                extension = 1;
+            } else if (s_beta >= beta) {
+                return s_beta; /* Multi-Cut */
+            }
+        }
+
+        uint64_t root_nodes_before = root_node ? e->nodes : 0;
+        bool gchk = gives_check(e, mv);
+
+        do_move(e, ply, mv);
+        legal_moves++;
+        if (!tactical) quiet_moves++;
+
+        int16_t score;
+        int new_depth = depth - 1 + extension;
+        if (new_depth < 0) new_depth = 0;
+
+        /* 7. Principal Variation Search (PVS) + Late Move Reductions (LMR) */
+        if (legal_moves == 1) {
+            score = (int16_t)(-negamax(e, ply + 1, new_depth,
+                                       (int16_t)(-beta), (int16_t)(-alpha),
+                                       gchk, true, root_depth));
+        } else {
+            int red = 0;
+            if (depth >= 3 && legal_moves >= 3 && (!tactical || m_order_score < 0)) {
+                int dd = depth < MAX_PLY - 1 ? depth : MAX_PLY - 1;
+                int mm = legal_moves < 63 ? legal_moves : 63;
+                red = LMR_TABLE[dd][mm];
+                if (pv_node) red--;
+                if (!improving) red++;
+                if (is_killer || gchk) red--;
+                if (!tactical) red -= m_order_score / 5500;
+                if (red < 0) red = 0;
+                if (red >= new_depth) red = new_depth - 1;
+            }
+
+            score = (int16_t)(-negamax(e, ply + 1, new_depth - red,
+                                       (int16_t)(-alpha - 1), (int16_t)(-alpha),
+                                       gchk, true, root_depth));
+
+            if (score > alpha && red > 0 && !e->abort_search) {
+                score = (int16_t)(-negamax(e, ply + 1, new_depth,
+                                           (int16_t)(-alpha - 1), (int16_t)(-alpha),
+                                           gchk, true, root_depth));
+            }
+            if (score > alpha && score < beta && pv_node && !e->abort_search) {
+                score = (int16_t)(-negamax(e, ply + 1, new_depth,
+                                           (int16_t)(-beta), (int16_t)(-alpha),
+                                           gchk, true, root_depth));
+            }
+        }
+
+        undo_move(e, ply, mv);
+        if (e->abort_search) return 0;
+
+        if (root_node && e->thread_id == 0) {
+            uint64_t spent = e->nodes - root_nodes_before;
+            for (int r = 0; r < e->root_move_count; r++) {
+                if (e->root_moves[r] == mv) {
+                    e->root_move_nodes[r] += spent;
+                    break;
+                }
+            }
+        }
+
+        if (score > best_score) {
+            best_score = score;
+            best_move  = mv;
+
+            if (score > alpha) {
+                alpha = score;
+                if (pv_node) update_pv(e, ply, mv);
+
+                if (score >= beta) {
+                    int bonus = depth * depth * 16;
+                    if (bonus > 2000) bonus = 2000;
+
+                    if (!tactical) {
+                        if (mv != st->killer1) {
+                            st->killer2 = st->killer1;
+                            st->killer1 = mv;
+                        }
+                        if (prev_mv != MOVE_NONE) {
+                            e->countermove[move_from(prev_mv)][prev_to] = mv;
+                        }
+                        int mf = move_from(mv), mt = move_to(mv);
+                        hist_gravity(&e->butterfly[e->stm][mf][mt], bonus);
+                        if (prev_pc != NO_PIECE)  hist_gravity(&e->cont_hist[prev_pc][prev_to][mt], bonus);
+                        if (prev2_pc != NO_PIECE) hist_gravity(&e->follow_hist[prev2_pc][prev2_to][mt], bonus);
+
+                        for (int q = 0; q < quiet_tried_cnt; q++) {
+                            Move qm = quiet_tried[q];
+                            int qf = move_from(qm), qt = move_to(qm);
+                            hist_gravity(&e->butterfly[e->stm][qf][qt], -bonus);
+                            if (prev_pc != NO_PIECE)  hist_gravity(&e->cont_hist[prev_pc][prev_to][qt], -bonus);
+                            if (prev2_pc != NO_PIECE) hist_gravity(&e->follow_hist[prev2_pc][prev2_to][qt], -bonus);
+                        }
+                    } else {
+                        uint8_t vpt = move_is_ep(mv) ? PT_PAWN
+                                    : (e->board[move_to(mv)] != NO_PIECE ? pc_type(e->board[move_to(mv)]) : PT_PAWN);
+                        hist_gravity(&e->cap_hist[e->board[move_from(mv)]][move_to(mv)][vpt], bonus);
+                        for (int ci = 0; ci < cap_tried_cnt; ci++) {
+                            Move cm = cap_tried[ci];
+                            uint8_t cv = move_is_ep(cm) ? PT_PAWN
+                                       : (e->board[move_to(cm)] != NO_PIECE ? pc_type(e->board[move_to(cm)]) : PT_PAWN);
+                            hist_gravity(&e->cap_hist[e->board[move_from(cm)]][move_to(cm)][cv], -bonus);
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+
+        if (!tactical && quiet_tried_cnt < 64) quiet_tried[quiet_tried_cnt++] = mv;
+        else if (tactical && cap_tried_cnt < 32) cap_tried[cap_tried_cnt++] = mv;
+    }
+
+    if (legal_moves == 0) {
+        if (is_excluded) return orig_alpha;
+        return in_check ? (int16_t)(-SCORE_MATE + ply) : 0;
+    }
+
+    if (!is_excluded) {
+        uint8_t bound = (best_score >= beta) ? TT_LOWER : (best_score > orig_alpha ? TT_EXACT : TT_UPPER);
+        tt_store(e->tt, e->hash, ply, depth, bound, best_score,
+                 in_check ? TT_EVAL_NONE : static_eval, best_move);
+    }
+    return best_score;
+}
+
+/* ---- Lazy SMP Worker & Iterative Deepening ---- */
+static void *smp_worker_entry(void *arg) {
+    Engine *w = (Engine *)arg;
+    bool in_check = is_square_attacked(w, w->king_sq[w->stm], w->stm ^ 1u);
+    int max_d = (w->max_depth > 0 && w->max_depth < MAX_PLY - 4) ? w->max_depth : (MAX_PLY - 4);
+    int16_t prev_score = 0;
+
+    for (int depth = 1 + (w->thread_id & 1); depth <= max_d; depth++) {
+        if (w->abort_search) break;
+        if (w->thread_id > 0 && depth > 3 && ((depth + w->thread_id) % 4 == 0)) continue;
+
+        int16_t alpha = -SCORE_INF, beta = SCORE_INF;
+        int16_t delta = 25;
+        if (depth >= 4 && prev_score > -SCORE_MATE_IN_MAX && prev_score < SCORE_MATE_IN_MAX) {
+            alpha = (int16_t)(prev_score - delta);
+            beta  = (int16_t)(prev_score + delta);
+        }
+
+        int16_t score = 0;
+        for (;;) {
+            score = negamax(w, 0, depth, alpha, beta, in_check, true, depth);
+            if (w->abort_search) break;
+            if (score <= alpha) {
+                beta  = (int16_t)((alpha + beta) / 2);
+                alpha = (delta >= 400) ? -SCORE_INF : (int16_t)(score - delta);
+                delta = (int16_t)(delta * 2);
+            } else if (score >= beta) {
+                beta  = (delta >= 400) ? SCORE_INF : (int16_t)(score + delta);
+                delta = (int16_t)(delta * 2);
+            } else {
+                break;
+            }
+        }
+        if (w->abort_search) break;
+        prev_score = score;
+        if (w->shared_nodes) {
+            atomic_fetch_add_explicit(w->shared_nodes, w->nodes, memory_order_relaxed);
+            w->nodes = 0;
+        }
+        if (w->shared_tb_hits && w->tb_hits > 0) {
+            atomic_fetch_add_explicit(w->shared_tb_hits, w->tb_hits, memory_order_relaxed);
+            w->tb_hits = 0;
+        }
+    }
+    if (w->shared_nodes && w->nodes > 0) {
+        atomic_fetch_add_explicit(w->shared_nodes, w->nodes, memory_order_relaxed);
+        w->nodes = 0;
+    }
+    if (w->shared_tb_hits && w->tb_hits > 0) {
+        atomic_fetch_add_explicit(w->shared_tb_hits, w->tb_hits, memory_order_relaxed);
+        w->tb_hits = 0;
+    }
+    return nullptr;
+}
+
+Move search_best_move(Engine *e) {
+    pthread_once(&LMR_ONCE, init_lmr_table);
+    bitboard_init();
+    endgame_init();
+
+    e->nodes         = 0;
+    e->tb_hits       = 0;
+    e->seldepth      = 0;
+    e->cur_depth     = 1;
+    e->abort_search  = false;
+    e->time_cnt      = 2048;
+    e->root_pv_len   = 0;
+    e->best_score    = 0;
+    e->start_time_ms = now_ms();
+    e->time_start_ms = e->start_time_ms;
+    if (e->pondering && e->ponderhit_flag &&
+        atomic_load_explicit(e->ponderhit_flag, memory_order_acquire)) {
+        e->pondering = false;
+    }
+    memset(e->root_move_nodes, 0, sizeof(e->root_move_nodes));
+    for (int i = 0; i < PLY_STACK_SIZE; i++) {
+        e->stack[i].excluded_move = MOVE_NONE;
+    }
+
+    /* 1. Opening book probe */
+    Move book_mv = MOVE_NONE;
+    if (!e->pondering && book_probe(e, &book_mv)) {
+        return book_mv;
+    }
+
+    /* 2. Generate legal root moves */
+    e->root_move_count = gen_legal_moves(e, e->root_moves);
+    if (e->root_move_count == 0) return MOVE_NONE;
+
+    /* 3. Syzygy Root DTZ probe (instant optimal move when tablebases loaded) */
+    if (!e->pondering && syzygy_largest() > 0) {
+        Move tb_mv = MOVE_NONE;
+        int16_t tb_sc = 0;
+        int tb_dtz = 0;
+        if (syzygy_probe_root(e, &tb_mv, &tb_sc, &tb_dtz)) {
+            e->tb_hits     = 1;
+            e->nodes       = 1;
+            e->seldepth    = 1;
+            e->best_score  = tb_sc;
+            e->root_pv[0]  = tb_mv;
+            e->root_pv_len = 1;
+            if (!e->silent) {
+                uci_report_pv(e, 1, tb_sc, 1, 1, e->tt ? tt_hashfull(e->tt) : 0);
+            }
+            return tb_mv;
+        }
+    }
+
+    Move best_move = e->root_moves[0];
+    e->root_pv[0]  = best_move;
+    e->root_pv_len = 1;
+
+    if (e->tt) tt_new_search(e->tt);
+
+    /* 4. Spawn Lazy SMP workers (skip thread spawn overhead on ultra-short <50ms moves!) */
+    int n_threads = (e->opt_threads > 1) ? e->opt_threads : 1;
+    if (n_threads > MAX_THREADS) n_threads = MAX_THREADS;
+    if (e->root_move_count == 1 && !e->pondering) n_threads = 1;
+    if (e->time_limited && !e->pondering && e->hard_limit_ms < 50) n_threads = 1;
+
+    _Atomic bool smp_stop = false;
+    _Atomic uint64_t helper_nodes = 0;
+    _Atomic uint64_t helper_tb_hits = 0;
+    e->smp_stop       = &smp_stop;
+    e->shared_nodes   = &helper_nodes;
+    e->shared_tb_hits = &helper_tb_hits;
+
+    Engine **workers = nullptr;
+    pthread_t *tids  = nullptr;
+    int spawned      = 0;
+
+    if (n_threads > 1) {
+        workers = calloc((size_t)(n_threads - 1), sizeof(Engine *));
+        tids    = calloc((size_t)(n_threads - 1), sizeof(pthread_t));
+        if (workers && tids) {
+            for (int t = 1; t < n_threads; t++) {
+                void *mem = nullptr;
+                if (posix_memalign(&mem, 64, sizeof(Engine)) != 0 || !mem) continue;
+                Engine *w = (Engine *)mem;
+                *w = *e;
+                w->thread_id      = t;
+                w->num_threads    = n_threads;
+                w->silent         = true;
+                w->time_limited   = false;
+                w->external_stop  = e->external_stop;
+                w->smp_stop       = &smp_stop;
+                w->shared_nodes   = &helper_nodes;
+                w->shared_tb_hits = &helper_tb_hits;
+                w->nodes          = 0;
+                w->tb_hits        = 0;
+                w->time_cnt       = 2048;
+                if (pthread_create(&tids[spawned], nullptr, smp_worker_entry, w) == 0) {
+                    workers[spawned++] = w;
+                } else {
+                    free(w);
+                }
+            }
+        }
+    }
+
+    /* 5. Main thread iterative deepening */
+    e->thread_id   = 0;
+    e->num_threads = spawned + 1;
+    bool in_check = is_square_attacked(e, e->king_sq[e->stm], e->stm ^ 1u);
+    int max_d = (e->max_depth > 0 && e->max_depth < MAX_PLY - 4) ? e->max_depth : (MAX_PLY - 4);
+    int16_t prev_score = 0;
+    int stable_best_cnt = 0;
+
+    for (int depth = 1; depth <= max_d; depth++) {
+        e->cur_depth = depth;
+        e->seldepth  = 0;
+        int16_t alpha = -SCORE_INF, beta = SCORE_INF;
+        int16_t delta = 25;
+        if (depth >= 4 && prev_score > -SCORE_MATE_IN_MAX && prev_score < SCORE_MATE_IN_MAX) {
+            alpha = (int16_t)(prev_score - delta);
+            beta  = (int16_t)(prev_score + delta);
+        }
+
+        int16_t score = 0;
+        for (;;) {
+            score = negamax(e, 0, depth, alpha, beta, in_check, true, depth);
+            if (e->abort_search) break;
+            if (score <= alpha) {
+                beta  = (int16_t)((alpha + beta) / 2);
+                alpha = (delta >= 400) ? -SCORE_INF : (int16_t)(score - delta);
+                delta = (int16_t)(delta * 2);
+            } else if (score >= beta) {
+                beta  = (delta >= 400) ? SCORE_INF : (int16_t)(score + delta);
+                delta = (int16_t)(delta * 2);
+            } else {
+                break;
+            }
+        }
+
+        if (e->abort_search) break;
+
+        if (e->pv_len[0] > 0 && e->pv_table[0][0] != MOVE_NONE) {
+            Move new_best = e->pv_table[0][0];
+            if (new_best == best_move) stable_best_cnt++;
+            else                       stable_best_cnt = 0;
+            best_move = new_best;
+            e->root_pv_len = e->pv_len[0];
+            for (int i = 0; i < e->root_pv_len; i++) e->root_pv[i] = e->pv_table[0][i];
+        }
+        e->best_score = score;
+
+        uint64_t total_nodes  = e->nodes   + atomic_load_explicit(&helper_nodes,   memory_order_relaxed);
+        uint64_t total_tbhits = e->tb_hits + atomic_load_explicit(&helper_tb_hits, memory_order_relaxed);
+        if (!e->silent) {
+            uci_report_pv(e, depth, score, total_nodes, total_tbhits, e->tt ? tt_hashfull(e->tt) : 0);
+        }
+
+        if (e->pondering && e->ponderhit_flag &&
+            atomic_load_explicit(e->ponderhit_flag, memory_order_acquire)) {
+            e->pondering = false;
+            e->time_start_ms = now_ms();
+        }
+
+        if (e->time_limited && !e->pondering) {
+            if (e->root_move_count == 1 && depth >= 4) break;
+            if (score >= SCORE_MATE_IN_MAX) break;
+
+            int64_t elapsed = now_ms() - e->time_start_ms;
+            int64_t soft = e->soft_limit_ms;
+
+            if (e->fixed_movetime) {
+                if (elapsed >= (soft * 75) / 100) break;
+            } else {
+                if (depth >= 6 && e->nodes > 0) {
+                    uint64_t bm_nodes = 0;
+                    for (int r = 0; r < e->root_move_count; r++) {
+                        if (e->root_moves[r] == best_move) {
+                            bm_nodes = e->root_move_nodes[r];
+                            break;
+                        }
+                    }
+                    double frac = (double)bm_nodes / (double)e->nodes;
+                    double scale = 1.0;
+                    if (frac > 0.80 && stable_best_cnt >= 3) scale = 0.65;
+                    else if (frac < 0.45)                    scale = 1.35;
+                    if (score + 30 < prev_score)             scale *= 1.35;
+                    else if (stable_best_cnt >= 5)           scale *= 0.85;
+                    soft = (int64_t)((double)soft * scale);
+                    if (soft > e->hard_limit_ms) soft = e->hard_limit_ms;
+                }
+                if (elapsed >= soft) break;
+            }
+        }
+        prev_score = score;
+    }
+
+    atomic_store_explicit(&smp_stop, true, memory_order_release);
+    for (int i = 0; i < spawned; i++) {
+        pthread_join(tids[i], nullptr);
+        free(workers[i]);
+    }
+    free(workers);
+    free(tids);
+
+    e->nodes         += atomic_load_explicit(&helper_nodes,   memory_order_relaxed);
+    e->tb_hits       += atomic_load_explicit(&helper_tb_hits, memory_order_relaxed);
+    e->smp_stop       = nullptr;
+    e->shared_nodes   = nullptr;
+    e->shared_tb_hits = nullptr;
+    return best_move;
+}
+
+/* ---- Exact Forced-Mate Solver (go mate N) ---- */
+static bool mate_dfs(Engine *e, int ply, int plies_left, bool attacker_turn, Move *out_move) {
+    if (check_abort_fast(e)) return false;
+    if (ply >= MAX_PLY - 2) return false;
+
+    Move moves[MAX_MOVES];
+    int n = gen_legal_moves(e, moves);
+    bool in_check = is_square_attacked(e, e->king_sq[e->stm], e->stm ^ 1u);
+
+    if (n == 0) return (!attacker_turn && in_check);
+    if (plies_left == 0) return false;
+
+    if (attacker_turn) {
+        /* Try checking moves first for fast cutoffs */
+        int chk_cnt = 0;
+        for (int i = 0; i < n; i++) {
+            if (gives_check(e, moves[i])) {
+                Move tmp = moves[chk_cnt]; moves[chk_cnt] = moves[i]; moves[i] = tmp;
+                chk_cnt++;
+            }
+        }
+        for (int i = 0; i < n; i++) {
+            do_move(e, ply, moves[i]);
+            bool ok = mate_dfs(e, ply + 1, plies_left - 1, false, nullptr);
+            undo_move(e, ply, moves[i]);
+            if (e->abort_search) return false;
+            if (ok) {
+                if (out_move) *out_move = moves[i];
+                return true;
+            }
+        }
+        return false;
+    } else {
+        for (int i = 0; i < n; i++) {
+            do_move(e, ply, moves[i]);
+            bool ok = mate_dfs(e, ply + 1, plies_left - 1, true, nullptr);
+            undo_move(e, ply, moves[i]);
+            if (e->abort_search) return false;
+            if (!ok) return false;
+        }
+        return true;
+    }
+}
+
+Move search_mate(Engine *e, int max_mate_moves) {
+    bitboard_init();
+    e->nodes         = 0;
+    e->tb_hits       = 0;
+    e->seldepth      = 0;
+    e->abort_search  = false;
+    e->time_cnt      = 2048;
+    e->start_time_ms = now_ms();
+
+    if (max_mate_moves < 1) max_mate_moves = 1;
+    if (max_mate_moves > 10) max_mate_moves = 10;
+
+    Move found = MOVE_NONE;
+    for (int m = 1; m <= max_mate_moves; m++) {
+        int plies = 2 * m - 1;
+        if (mate_dfs(e, 0, plies, true, &found)) {
+            int16_t sc = (int16_t)(SCORE_MATE - plies);
+            e->seldepth    = plies;
+            e->best_score  = sc;
+            e->root_pv[0]  = found;
+            e->root_pv_len = 1;
+            if (!e->silent) uci_report_pv(e, plies, sc, e->nodes, 0, 0);
+            return found;
+        }
+        if (e->abort_search) break;
+    }
+
+    e->root_move_count = gen_legal_moves(e, e->root_moves);
+    return (e->root_move_count > 0) ? e->root_moves[0] : MOVE_NONE;
+}
