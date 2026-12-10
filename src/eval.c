@@ -416,7 +416,8 @@ int16_t eval_position(Engine *e) {
 
         /* Bishops */
         b = e->bb[c][PT_BISHOP];
-        if (bb_more_than_one(b)) {
+        bool has_bpair = bb_more_than_one(b);
+        if (has_bpair) {
             mg += sign * 30;
             eg += sign * 48;
         }
@@ -432,6 +433,16 @@ int16_t eval_position(Engine *e) {
             mg += sign * MOB_B_MG[mob];
             eg += sign * MOB_B_EG[mob];
             if (att & opp_kz) { king_att_cnt[c]++; king_att_wgt[c] += 2; }
+
+            /* Bad bishop: own pawns blocking the single bishop's color complex */
+            if (!has_bpair) {
+                Bitboard color_bb = (((sq >> 3) + (sq & 7)) & 1)
+                    ? UINT64_C(0x55AA55AA55AA55AA)
+                    : UINT64_C(0xAA55AA55AA55AA55);
+                int same_p = bb_popcount(own_p & color_bb);
+                mg -= sign * (same_p * 3);
+                eg -= sign * (same_p * 5);
+            }
         }
 
         /* Rooks */
@@ -450,6 +461,12 @@ int16_t eval_position(Engine *e) {
             mg += sign * MOB_R_MG[mob];
             eg += sign * MOB_R_EG[mob];
             if (att & opp_kz) { king_att_cnt[c]++; king_att_wgt[c] += 3; }
+
+            /* Connected rooks */
+            if (att & e->bb[c][PT_ROOK]) {
+                mg += sign * 6;
+                eg += sign * 4;
+            }
 
             /* Open / semi-open file & 7th rank */
             if ((FILE_BB[f] & own_p) == 0) {
@@ -610,7 +627,7 @@ int16_t eval_position(Engine *e) {
         eg -= king_mopup_bonus(bk, wk);
     }
 
-    /* 6. Tapered Interpolation (0..24) + Opposite-Colored Bishop Scaling + Tempo */
+    /* 6. Tapered Interpolation (0..24) + Endgame Drawishness Scaling + 50-Move Scaling + Tempo */
     int ph = e->phase;
     if (ph > 24) ph = 24;
     if (ph < 0)  ph = 0;
@@ -624,9 +641,31 @@ int16_t eval_position(Engine *e) {
         if ((((wb_sq >> 3) + (wb_sq & 7)) & 1) != (((bb_sq >> 3) + (bb_sq & 7)) & 1)) {
             eg = (eg * 55) / 100;
         }
+    } else if (eg != 0) {
+        uint8_t win  = (eg > 0) ? WHITE : BLACK;
+        uint8_t lose = win ^ 1u;
+        Bitboard win_p = e->bb[win][PT_PAWN];
+        if (win_p == 0) {
+            int npm_diff = e->non_pawn_mat[win] - e->non_pawn_mat[lose];
+            if (e->non_pawn_mat[lose] == 0 && e->bb[win][PT_ROOK] == 0 &&
+                e->bb[win][PT_QUEEN] == 0 && e->bb[win][PT_BISHOP] == 0 &&
+                bb_popcount(e->bb[win][PT_KNIGHT]) == 2) {
+                /* KNN vs K(P*) is a theoretical draw */
+                eg /= 8;
+            } else if (npm_diff <= 350) {
+                /* Pawnless minor-up or exchange-up endgames (KR vs KB/KN, etc.) are drawish */
+                eg /= 4;
+            }
+        } else if (!bb_more_than_one(win_p) && e->non_pawn_mat[lose] >= 300 &&
+                   e->non_pawn_mat[win] <= e->non_pawn_mat[lose] + 50) {
+            eg = (eg * 75) / 100;
+        }
     }
 
     int score = (mg * ph + eg * (24 - ph)) / 24;
+    if (e->halfmove_clock >= 20 && e->halfmove_clock < 100) {
+        score = (score * (120 - e->halfmove_clock)) / 100;
+    }
     score += (e->stm == WHITE) ? 12 : -12;
     return (int16_t)((e->stm == WHITE) ? score : -score);
 }

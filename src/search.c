@@ -296,7 +296,7 @@ static int16_t qsearch(Engine *e, int ply, int16_t alpha, int16_t beta, bool in_
 
 /* ---- Main Alpha-Beta Search (PVS + LMR + SE/Multi-Cut + ProbCut + Adaptive NMP + Syzygy) ---- */
 static int16_t negamax(Engine *e, int ply, int depth, int16_t alpha, int16_t beta,
-                       bool in_check, bool allow_null, int root_depth) {
+                       bool in_check, bool allow_null, bool cutnode, int root_depth) {
     if (ply < MAX_PLY) e->pv_len[ply] = 0;
     if (check_abort_fast(e)) return 0;
 
@@ -383,12 +383,21 @@ static int16_t negamax(Engine *e, int ply, int depth, int16_t alpha, int16_t bet
         }
     }
 
-    /* Static evaluation & improving flag */
+    /* Static evaluation, TT-refined eval, & improving flag */
     int16_t static_eval = 0;
+    int16_t eval = 0;
     bool improving = false;
     if (!in_check) {
         static_eval = (tt_hit && tte.static_eval != TT_EVAL_NONE) ? tte.static_eval : eval_position(e);
         st->static_eval = static_eval;
+        eval = static_eval;
+        if (tt_hit && tte.score < TB_SCORE_WIN - 100 && tte.score > TB_SCORE_LOSS + 100) {
+            if (tte.bound == TT_EXACT ||
+                (tte.bound == TT_LOWER && tte.score > eval) ||
+                (tte.bound == TT_UPPER && tte.score < eval)) {
+                eval = tte.score;
+            }
+        }
         improving = (ply >= 2 && e->stack[p - 2].static_eval != SCORE_NONE &&
                      static_eval > e->stack[p - 2].static_eval);
     } else {
@@ -399,32 +408,40 @@ static int16_t negamax(Engine *e, int ply, int depth, int16_t alpha, int16_t bet
     if (!pv_node && !in_check && !is_excluded && depth <= 7 &&
         beta < TB_SCORE_WIN - 100 && beta > TB_SCORE_LOSS + 100) {
         int margin = 75 * depth - (improving ? 20 : 0);
-        if (static_eval - margin >= beta) {
-            return (int16_t)(static_eval - margin);
+        if (eval - margin >= beta) {
+            return (int16_t)(eval - margin);
         }
     }
 
     /* 3. Razoring */
-    if (!pv_node && !in_check && !is_excluded && depth <= 2 && static_eval + 200 * depth <= alpha) {
+    if (!pv_node && !in_check && !is_excluded && depth <= 2 && eval + 200 * depth <= alpha) {
         int16_t q = qsearch(e, ply, alpha, beta, false);
         if (q <= alpha) return q;
     }
 
-    /* 4. Adaptive Null-Move Pruning (no artificial r > 6 cap at high depth!) */
+    /* 4. Adaptive Null-Move Pruning (with endgame zugzwang verification at depth >= 12) */
     if (!pv_node && !in_check && !is_excluded && allow_null && depth >= 3 &&
-        static_eval >= beta && e->non_pawn_mat[e->stm] > 0 && beta > TB_SCORE_LOSS + 100) {
-        int r = 3 + depth / 4 + ((static_eval - beta) > 200 ? ((static_eval - beta) / 200) : 0);
+        eval >= beta && e->non_pawn_mat[e->stm] > 0 && beta > TB_SCORE_LOSS + 100) {
+        int r = 3 + depth / 4 + ((eval - beta) > 200 ? ((eval - beta) / 200) : 0);
         if (r >= depth) r = depth - 1;
 
         do_null_move(e, ply);
         int16_t nm_score = (int16_t)(-negamax(e, ply + 1, depth - 1 - r,
                                               (int16_t)(-beta), (int16_t)(-beta + 1),
-                                              false, false, root_depth));
+                                              false, false, !cutnode, root_depth));
         undo_null_move(e, ply);
 
         if (e->abort_search) return 0;
         if (nm_score >= beta) {
-            return (nm_score >= TB_SCORE_WIN - 100) ? beta : nm_score;
+            if (nm_score >= TB_SCORE_WIN - 100) nm_score = beta;
+            if (depth < 12 || e->phase > 4) {
+                return nm_score;
+            }
+            /* Endgame zugzwang verification search */
+            int16_t v_score = negamax(e, ply, depth - 1 - r, (int16_t)(beta - 1), beta,
+                                      false, false, false, root_depth);
+            if (e->abort_search) return 0;
+            if (v_score >= beta) return nm_score;
         }
     }
 
@@ -453,7 +470,7 @@ static int16_t negamax(Engine *e, int ply, int depth, int16_t alpha, int16_t bet
                                                    (int16_t)(-pc_beta + 1), gchk));
                 if (pc_sc >= pc_beta && !e->abort_search) {
                     pc_sc = (int16_t)(-negamax(e, ply + 1, pc_depth, (int16_t)(-pc_beta),
-                                               (int16_t)(-pc_beta + 1), gchk, true, root_depth));
+                                               (int16_t)(-pc_beta + 1), gchk, true, !cutnode, root_depth));
                 }
                 undo_move(e, ply, pm);
                 if (e->abort_search) return 0;
@@ -535,6 +552,8 @@ static int16_t negamax(Engine *e, int ply, int depth, int16_t alpha, int16_t bet
     int legal_moves = 0;
     int quiet_moves = 0;
 
+    bool tt_capture = (tt_move != MOVE_NONE && move_is_tactical(tt_move));
+
     for (int i = 0; i < count; i++) {
         Move mv = pick_best_move(moves, scores, i, count);
         int32_t m_order_score = scores[i];
@@ -544,14 +563,27 @@ static int16_t negamax(Engine *e, int ply, int depth, int16_t alpha, int16_t bet
 
         bool tactical  = move_is_tactical(mv);
         bool is_killer = (!tactical && (mv == k1 || mv == k2));
+        bool gchk      = gives_check(e, mv);
 
-        /* Pre-make shallow pruning */
-        if (!root_node && !in_check && legal_moves > 0 && best_score > -SCORE_MATE_IN_MAX) {
+        /* True quiet history score (separate from killer/countermove ordering priority) */
+        int quiet_hist = 0;
+        if (!tactical) {
+            int mf = move_from(mv), mt = move_to(mv);
+            quiet_hist = e->butterfly[e->stm][mf][mt];
+            if (prev_pc != NO_PIECE)  quiet_hist += e->cont_hist[prev_pc][prev_to][mt];
+            if (prev2_pc != NO_PIECE) quiet_hist += e->follow_hist[prev2_pc][prev2_to][mt] / 2;
+        }
+
+        /* Pre-make shallow pruning (NEVER prune checking moves!) */
+        if (!root_node && !in_check && !gchk && legal_moves > 0 && best_score > -SCORE_MATE_IN_MAX) {
             if (!tactical) {
                 if (!pv_node && depth <= 4 && quiet_moves >= (3 + depth * depth) / (improving ? 1 : 2)) {
                     continue;
                 }
-                if (!pv_node && depth <= 4 && !is_killer && static_eval + 120 * depth <= alpha) {
+                if (!pv_node && depth <= 4 && !is_killer && eval + 120 * depth <= alpha) {
+                    continue;
+                }
+                if (!pv_node && depth <= 3 && !is_killer && quiet_hist < -2500 * depth) {
                     continue;
                 }
                 if (depth <= 5 && !is_killer && see_exact(e, mv) < -25 * depth * depth) {
@@ -564,7 +596,7 @@ static int16_t negamax(Engine *e, int ply, int depth, int16_t alpha, int16_t bet
             }
         }
 
-        /* 6b. Singular Extensions & Multi-Cut (scales cleanly with 2*root_depth instead of hard ply<=20!) */
+        /* 6b. Singular Extensions, Double Extension, Multi-Cut & Passed-Pawn 7th-Rank Extension */
         int extension = 0;
         if (!root_node && !in_check && !is_excluded && depth >= 8 &&
             ply < root_depth * 2 && ply < MAX_PLY - 8 &&
@@ -578,19 +610,24 @@ static int16_t negamax(Engine *e, int ply, int depth, int16_t alpha, int16_t bet
 
             st->excluded_move = mv;
             int16_t s_score = negamax(e, ply, s_depth, (int16_t)(s_beta - 1), s_beta,
-                                      in_check, true, root_depth);
+                                      in_check, true, cutnode, root_depth);
             st->excluded_move = MOVE_NONE;
 
             if (e->abort_search) return 0;
             if (s_score < s_beta) {
-                extension = 1;
+                extension = (!pv_node && s_score < s_beta - 35) ? 2 : 1;
             } else if (s_beta >= beta) {
                 return s_beta; /* Multi-Cut */
+            }
+        } else if (!root_node && ply < root_depth * 2 && ply < MAX_PLY - 8 &&
+                   pc_type(e->board[move_from(mv)]) == PT_PAWN) {
+            int to_r = sq_rank(move_to(mv));
+            if ((e->stm == WHITE && to_r == 6) || (e->stm == BLACK && to_r == 1)) {
+                extension = 1;
             }
         }
 
         uint64_t root_nodes_before = root_node ? e->nodes : 0;
-        bool gchk = gives_check(e, mv);
 
         do_move(e, ply, mv);
         legal_moves++;
@@ -600,11 +637,11 @@ static int16_t negamax(Engine *e, int ply, int depth, int16_t alpha, int16_t bet
         int new_depth = depth - 1 + extension;
         if (new_depth < 0) new_depth = 0;
 
-        /* 7. Principal Variation Search (PVS) + Late Move Reductions (LMR) */
+        /* 7. Principal Variation Search (PVS) + Cutnode-Aware Late Move Reductions (LMR) */
         if (legal_moves == 1) {
             score = (int16_t)(-negamax(e, ply + 1, new_depth,
                                        (int16_t)(-beta), (int16_t)(-alpha),
-                                       gchk, true, root_depth));
+                                       gchk, true, pv_node ? false : !cutnode, root_depth));
         } else {
             int red = 0;
             if (depth >= 3 && legal_moves >= 3 && (!tactical || m_order_score < 0)) {
@@ -612,26 +649,31 @@ static int16_t negamax(Engine *e, int ply, int depth, int16_t alpha, int16_t bet
                 int mm = legal_moves < 63 ? legal_moves : 63;
                 red = LMR_TABLE[dd][mm];
                 if (pv_node) red--;
+                if (cutnode) red++;
                 if (!improving) red++;
+                if (tt_capture && !tactical) red++;
                 if (is_killer || gchk) red--;
-                if (!tactical) red -= m_order_score / 5500;
+                if (!tactical) red -= quiet_hist / 5500;
                 if (red < 0) red = 0;
                 if (red >= new_depth) red = new_depth - 1;
             }
 
             score = (int16_t)(-negamax(e, ply + 1, new_depth - red,
                                        (int16_t)(-alpha - 1), (int16_t)(-alpha),
-                                       gchk, true, root_depth));
+                                       gchk, true, true, root_depth));
 
             if (score > alpha && red > 0 && !e->abort_search) {
-                score = (int16_t)(-negamax(e, ply + 1, new_depth,
+                int research_d = new_depth;
+                if (score > best_score + 60 + 2 * new_depth) research_d++;
+                else if (score < best_score + new_depth && research_d > 1) research_d--;
+                score = (int16_t)(-negamax(e, ply + 1, research_d,
                                            (int16_t)(-alpha - 1), (int16_t)(-alpha),
-                                           gchk, true, root_depth));
+                                           gchk, true, !cutnode, root_depth));
             }
             if (score > alpha && score < beta && pv_node && !e->abort_search) {
                 score = (int16_t)(-negamax(e, ply + 1, new_depth,
                                            (int16_t)(-beta), (int16_t)(-alpha),
-                                           gchk, true, root_depth));
+                                           gchk, true, false, root_depth));
             }
         }
 
@@ -733,7 +775,7 @@ static void *smp_worker_entry(void *arg) {
 
         int16_t score = 0;
         for (;;) {
-            score = negamax(w, 0, depth, alpha, beta, in_check, true, depth);
+            score = negamax(w, 0, depth, alpha, beta, in_check, true, false, depth);
             if (w->abort_search) break;
             if (score <= alpha) {
                 beta  = (int16_t)((alpha + beta) / 2);
@@ -919,7 +961,7 @@ Move search_best_move(Engine *e) {
 
         int16_t score = 0;
         for (;;) {
-            score = negamax(e, 0, depth, alpha, beta, in_check, true, depth);
+            score = negamax(e, 0, depth, alpha, beta, in_check, true, false, depth);
             if (e->abort_search) break;
             if (score <= alpha) {
                 beta  = (int16_t)((alpha + beta) / 2);

@@ -8,9 +8,9 @@ A fast, standalone **pure 64-square magic-bitboard ISO C23 UCI chess engine** fo
 
 ---
 
-## Downloads (`v2026.1`)
+## Downloads (`v2026.2`)
 
-Pre-built binaries are available on the [Releases](https://github.com/tedsummers/KnightStalker-2026/releases/tag/v2026.1) page:
+Pre-built binaries are available on the [Releases](https://github.com/tedsummers/KnightStalker-2026/releases/tag/v2026.2) page:
 
 | Platform | Asset | Architecture | Max Hash | Notes |
 | :--- | :--- | :--- | :--- | :--- |
@@ -93,14 +93,15 @@ Pre-built binaries are available on the [Releases](https://github.com/tedsummers
   - Startpos d=5 (64-bit / 32-bit): `4,865,609` in **17 ms (286 Mnps)** / **32 ms (152 Mnps)**
   - Startpos d=6 (64-bit): `119,060,324` in **365 ms (326 Mnps)**
 - **Search Speed & Determinism (`--bench 13 1`)**:
-  - Exact `481,918` nodes on both 64-bit (**149 ms, 3.23 Mnps**) and 32-bit (**213 ms, 2.26 Mnps**)
+  - Exact `415,641` nodes on both 64-bit (**131 ms, 3.17 Mnps**) and 32-bit
 - **Lazy SMP Scaling (QGD middlegame, `movetime 1500ms`, `Hash=64`)**:
   - `1T`: depth 19 / `3.02 Mnps`
   - `2T`: `6.20 Mnps` (`2.05×`)
   - `4T`: depth 20 / `6.73 Mnps`
   - `8T`: depth 20 / `19.47 Mnps` (`6.45×`)
   - `16T`: depth 20 / **`29.40 Mnps`** (`42.6M` nodes in `1.45s`)
-- **Estimated Playing Strength**: ~2800–2950 CCRL Blitz (1T), ~2950–3100 (multi-threaded + Syzygy).
+- **Calibrated Playing Strength (`fastchess` gauntlets, `tc=8+0.08`, `Hash=64`, `OwnBook=false`)**:
+  - **~2650–2700 CCRL Blitz (1T)** (beats Stockfish `UCI_Elo=2850`; ~2800–2900 multi-threaded + Syzygy; `+66 Elo` cumulative over `v2026.0` in 300 head-to-head games).
 
 ---
 
