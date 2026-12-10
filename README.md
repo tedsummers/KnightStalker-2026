@@ -4,22 +4,39 @@ A fast, standalone **pure 64-square magic-bitboard ISO C23 UCI chess engine** fo
 
 ---
 
+## Downloads (`v2026.0`)
+
+Pre-built binaries are available on the [Releases](https://github.com/tedsummers/KnightStalker-2026/releases/tag/v2026.0) page:
+
+| Platform | Asset | Architecture | Max Hash | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| **Linux (64-bit)** | `knightstalker2026-x86_64` | x86-64 ELF | 8192 MB | Dynamically linked (`-O3 -flto`) |
+| **Linux (32-bit)** | `knightstalker2026-x86` | i386 ELF | 1024 MB | Dynamically linked (`-O3 -flto`) |
+| **Windows (64-bit)** | `knightstalker2026-win64.exe` | x86-64 PE32+ | 8192 MB | Standalone native Win32 threads (zero external DLLs) |
+| **Windows (32-bit)** | `knightstalker2026-win32.exe` | i386 PE32 | 1024 MB | Standalone native Win32 threads (zero external DLLs) |
+| **macOS (Apple Silicon)** | `knightstalker2026-macos-arm64` | arm64 Mach-O | 8192 MB | M1 / M2 / M3 / M4 |
+| **macOS (Intel)** | `knightstalker2026-macos-x86_64` | x86-64 Mach-O | 8192 MB | Intel Macs |
+| **Android (OEX APK)** | `knightstalker2026-android-oex.apk` | `arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86` | 8192 / 1024 MB | Signed v1+v2+v3 (`com.knightstalker2026.uci`, Android 5.0–17) |
+
+---
+
 ## Features
 
 - **Pure 64-Square Plain Magic Bitboards** (`src/bitboard.c`, `src/board.c`, `src/movegen.c`):
   - 128 verified magic constants (800 KB rook + 41 KB bishop tables, `< 1 ms` startup).
   - Packed 16-bit `Move`, O(1) pinned-piece legality checking (including castling & horizontal/diagonal en-passant pins), exact bitboard `gives_check`, and exact bitboard X-ray `see_exact`.
 - **Lockless 4-Way Cache-Line Zobrist Transposition Table** (`src/tt.c`):
-  - 64-byte aligned buckets using Hyatt lockless XOR (`_Atomic uint64_t`), mate-ply normalization, `hashfull` reporting, and **up to 8192 MB Hash** on 64-bit (`1024 MB` on 32-bit) with instant demand-zeroed allocation.
+  - 64-byte aligned buckets using Hyatt lockless XOR (`_Atomic uint64_t`), mate-ply normalization, `hashfull` reporting, and **up to 8192 MB Hash** on 64-bit (`1024 MB` on 32-bit) with instant demand-zeroed allocation (`VirtualAlloc` on Windows, `calloc` on POSIX) and graceful RAM step-down.
 - **Lazy SMP Multi-Threading & Modern Search** (`src/search.c`):
   - `1–64` threads with depth staggering and shared lockless TT.
-  - 128-ply search & full triangular PV, Interior PVS, `128×64` logarithmic LMR, **Singular Extensions + Multi-Cut**, **ProbCut**, uncapped **Adaptive Null-Move Pruning** with dynamic zugzwang guard, Reverse Futility Pruning, Razoring, IIR, LMP, Futility Pruning, SEE pruning, gradual aspiration windows, and staged move ordering (`TT -> MVV-LVA/SEE/CapHist -> 2 Killers -> Countermove -> Butterfly + 1-ply ContHist + 2-ply Follow-up History w/ Malus`).
-  - Full FIDE draw rules (O(1) Zobrist repetition, 50-move rule, insufficient material), underpromotions, forced-mate solver (`go mate N`), node-fraction time management, `Move Overhead`, and `Ponder`/`ponderhit`.
+  - 128-ply search & full triangular PV, Interior PVS, `128×64` logarithmic LMR, **Singular Extensions + Multi-Cut** (`ply < 2 * root_depth`), **ProbCut**, uncapped **Adaptive Null-Move Pruning** with dynamic zugzwang guard, Reverse Futility Pruning, Razoring, IIR, LMP, Futility Pruning, SEE pruning, gradual aspiration windows, and staged move ordering (`TT -> MVV-LVA/SEE/CapHist -> 2 Killers -> Countermove -> Butterfly + 1-ply ContHist + 2-ply Follow-up History w/ Malus`).
+  - Full FIDE draw rules (O(1) Zobrist repetition, 50-move rule, insufficient material), underpromotions, exact forced-mate solver (`go mate N`), node-fraction game-clock time management, `Move Overhead`, `Ponder`/`ponderhit`, and safe handling of zero/negative clocks.
 - **Bitboard Tapered Evaluation & Endgame Knowledge** (`src/eval.c`, `src/endgame.c`, `src/syzygy.c`):
   - 24-point MG/EG PeSTO PSTs, 4096-entry per-thread Pawn Hash Table (passed, doubled, isolated, connected/phalanx pawns), safe mobility, supported knight outposts, bishop pair, open/semi-open/7th-rank rooks, king pawn-shield + quadratic attack-zone safety, mop-up, and opposite-colored bishop scaling.
   - **Built-in 24 KB exact KPK retrograde bitbase** (196,608 states) + `KBNK` matching-color corner drive, `KBPK` wrong-bishop rook-pawn draw, and `KQKP` 7th-rank recognizers.
   - **Syzygy 3–7 Piece Tablebases** (MIT Fathom, zero-conversion direct bitboard pass-through, in-search WDL + root DTZ, `tbhits` reporting).
   - **Embedded Opening Book** (`src/book.c`) with strict legality validation and transposition matching (`OwnBook`).
+- **Playing Style**: Classical, active, and tactically sharp—values piece mobility, bishop pair, outposts, and concrete kingside attacks when queens are on the board, paired with clinical endgame conversion.
 
 ---
 
@@ -35,11 +52,25 @@ A fast, standalone **pure 64-square magic-bitboard ISO C23 UCI chess engine** fo
 | `OwnBook` | check | `true` | `true` / `false` |
 | `Ponder` | check | `false` | `true` / `false` |
 | `Move Overhead` | spin | `10` | `0` – `5000` ms |
-| `SyzygyPath` | string | `<empty>` | Colon-separated path(s) to `.rtbw`/`.rtbz` files |
+| `SyzygyPath` | string | `<empty>` | Path(s) to `.rtbw`/`.rtbz` files (`:` on Linux/macOS/Android, `;` on Windows) |
 | `SyzygyProbeDepth` | spin | `1` | `1` – `100` |
 | `Syzygy50MoveRule` | check | `true` | `true` / `false` |
 | `SyzygyProbeLimit` | spin | `7` | `0` – `7` pieces |
 | `Clear Hash` | button | — | Clears transposition table |
+
+---
+
+## Usage & Installation
+
+- **Windows**: Download `knightstalker2026-win64.exe` (or `win32.exe`) and add it as a UCI engine in Arena, BanksiaGUI, CuteChess, Nibbler, or Lucas Chess. No extra DLLs required.
+- **Linux**: Download `knightstalker2026-x86_64`, run `chmod +x knightstalker2026-x86_64`, and register it in any UCI GUI or CLI (`./knightstalker2026-x86_64 --bench 13 1`).
+- **macOS**: Download `knightstalker2026-macos-arm64` (Apple Silicon) or `knightstalker2026-macos-x86_64` (Intel), then run:
+  ```bash
+  chmod +x knightstalker2026-macos-arm64
+  xattr -d com.apple.quarantine knightstalker2026-macos-arm64 2>/dev/null || true
+  ```
+  and add it to BanksiaGUI, Hiarcs Chess Explorer, Scid vs. Mac, or Nibbler.
+- **Android (OEX)**: Install `knightstalker2026-android-oex.apk` and select **KnightStalker 2026** in DroidFish, Chess for Android, Acid Ape Chess, Chessis, or Analyze This. To use 3–5 (or 6–7) piece Syzygy tablebases, point `SyzygyPath` to your `.rtbw`/`.rtbz` folder in the GUI's engine settings.
 
 ---
 
@@ -62,7 +93,7 @@ A fast, standalone **pure 64-square magic-bitboard ISO C23 UCI chess engine** fo
 
 ## Building from Source
 
-Requires a C23 compiler (`gcc` 14+ or `clang` 18+); cross-compiling Android static-PIE binaries uses `zig cc` and Android SDK build-tools (`aapt2`, `d8`, `zipalign`, `apksigner`).
+Requires a C23 compiler (`gcc` 14+ or `clang` 18+); cross-compiling Windows, macOS, and Android static-PIE binaries uses `zig cc` (plus Android SDK build-tools `aapt2`, `d8`, `zipalign`, `apksigner` for the OEX APK).
 
 ```bash
 make all          # knightstalker2026-x86_64 (64-bit) & knightstalker2026-x86 (32-bit)
@@ -76,7 +107,3 @@ make android-oex  # Signed Android Open Exchange APK (com.knightstalker2026.uci)
 make release-all  # Build Linux, Windows, macOS, and Android OEX targets
 make test         # Version, Perft, and depth-13 bench on 64- & 32-bit
 ```
-
-## Android OEX Installation
-
-Download `knightstalker2026-android-oex.apk` from the [Releases](../../releases) page, install it on your Android device (supports `arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`, Android 5.0–17), and select **KnightStalker 2026** in any OEX-compatible chess GUI (DroidFish, Chess for Android, Acid Ape Chess, Chessis, Analyze This, etc.).
