@@ -347,22 +347,38 @@ static int16_t negamax(Engine *e, int ply, int depth, int16_t alpha, int16_t bet
 
     /* 1b. Syzygy WDL Probe (3-7 pieces, direct zero-conversion Bitboard pass-through) */
     if (!root_node && !is_excluded && syzygy_largest() > 0 &&
-        depth >= e->opt_syzygy_probe_depth && e->halfmove_clock == 0) {
-        int16_t tb_score = 0;
-        uint8_t tb_bound = TT_NONE;
-        if (syzygy_probe_wdl(e, ply, &tb_score, &tb_bound)) {
-            e->tb_hits++;
-            int tb_depth = (depth + 6 < MAX_PLY - 4) ? (depth + 6) : (MAX_PLY - 4);
-            tt_store(e->tt, e->hash, ply, tb_depth, tb_bound, tb_score, TT_EVAL_NONE, MOVE_NONE);
-            if (tb_bound == TT_EXACT ||
-                (tb_bound == TT_LOWER && tb_score >= beta) ||
-                (tb_bound == TT_UPPER && tb_score <= alpha)) {
-                return tb_score;
-            }
-            if (pv_node) {
-                if (tb_bound == TT_LOWER && tb_score > alpha) alpha = tb_score;
-                else if (tb_bound == TT_UPPER && tb_score < beta) beta = tb_score;
-                if (alpha >= beta) return alpha;
+        e->halfmove_clock == 0 && e->castling == 0) {
+        int pieces = bb_popcount(e->occ_all);
+        int limit  = e->opt_syzygy_probe_limit;
+        if (limit > (int)syzygy_largest()) limit = (int)syzygy_largest();
+        if (pieces >= 3 && pieces <= limit) {
+            /* Avoid disk I/O thrashing on large 6/7-piece tables at shallow leaf nodes */
+            int min_depth = e->opt_syzygy_probe_depth;
+            if (pieces >= 7 && min_depth < 10)     min_depth = 10;
+            else if (pieces >= 6 && min_depth < 6) min_depth = 6;
+            if (depth >= min_depth) {
+                int16_t tb_score = 0;
+                uint8_t tb_bound = TT_NONE;
+                bool hit = syzygy_probe_wdl(e, ply, &tb_score, &tb_bound);
+                /* Force immediate clock check so slow disk probes cannot overshoot hard_limit_ms */
+                if (pieces >= 6 || hit) {
+                    e->time_cnt = 1;
+                }
+                if (hit) {
+                    e->tb_hits++;
+                    int tb_depth = (depth + 6 < MAX_PLY - 4) ? (depth + 6) : (MAX_PLY - 4);
+                    tt_store(e->tt, e->hash, ply, tb_depth, tb_bound, tb_score, TT_EVAL_NONE, MOVE_NONE);
+                    if (tb_bound == TT_EXACT ||
+                        (tb_bound == TT_LOWER && tb_score >= beta) ||
+                        (tb_bound == TT_UPPER && tb_score <= alpha)) {
+                        return tb_score;
+                    }
+                    if (pv_node) {
+                        if (tb_bound == TT_LOWER && tb_score > alpha) alpha = tb_score;
+                        else if (tb_bound == TT_UPPER && tb_score < beta) beta = tb_score;
+                        if (alpha >= beta) return alpha;
+                    }
+                }
             }
         }
     }
