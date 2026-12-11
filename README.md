@@ -57,6 +57,7 @@ Pre-built binaries are available on the [Releases](https://github.com/tedsummers
 | `Hash` | spin | `64` | `1` – `8192` MB (64-bit) / `1024` MB (32-bit) |
 | `Threads` | spin | `1` | `1` – `64` |
 | `OwnBook` | check | `true` | `true` / `false` |
+| `GambitMode` | check | `false` | `true` / `false` (steer into classic gambit lines from the embedded opening book) |
 | `Ponder` | check | `false` | `true` / `false` |
 | `Move Overhead` | spin | `10` | `0` – `5000` ms |
 | `UseSyzygy` | check | `true` | `true` / `false` (enable/disable Syzygy probing without clearing path) |
