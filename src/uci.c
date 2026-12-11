@@ -287,6 +287,17 @@ static void handle_setoption(Engine *e, char *line) {
                 e->opt_gambit_mode ? "enabled" : "disabled");
         fflush(stdout);
         ks_mutex_unlock(&g_out_mtx);
+    } else if (ks_strcasecmp(name, "SpeculativeMode") == 0) {
+        bool nv = (ks_strcasecmp(val, "true") == 0);
+        if (nv != e->opt_speculative_mode) {
+            e->opt_speculative_mode = nv;
+            tt_clear(&g_tt);
+        }
+        ks_mutex_lock(&g_out_mtx);
+        fprintf(stdout, "info string Speculative middlegame mode %s\n",
+                e->opt_speculative_mode ? "enabled" : "disabled");
+        fflush(stdout);
+        ks_mutex_unlock(&g_out_mtx);
     } else if (ks_strcasecmp(name, "Ponder") == 0) {
         e->opt_ponder = (ks_strcasecmp(val, "true") == 0);
     } else if (ks_strcasecmp(name, "Move Overhead") == 0) {
@@ -597,6 +608,7 @@ void uci_loop(void) {
     memset(&engine, 0, sizeof(engine));
     engine.opt_own_book            = true;
     engine.opt_gambit_mode         = false;
+    engine.opt_speculative_mode    = false;
     engine.opt_ponder              = false;
     engine.opt_hash_mb             = 64;
     engine.opt_threads             = 1;
@@ -631,6 +643,7 @@ void uci_loop(void) {
                     "option name Threads type spin default 1 min 1 max %d\n"
                     "option name OwnBook type check default true\n"
                     "option name GambitMode type check default false\n"
+                    "option name SpeculativeMode type check default false\n"
                     "option name Ponder type check default false\n"
                     "option name Move Overhead type spin default 10 min 0 max 5000\n"
                     "option name UseSyzygy type check default true\n"
@@ -709,6 +722,7 @@ static int run_bench(int depth, int threads) {
     memset(&e, 0, sizeof(e));
     e.opt_own_book            = false;
     e.opt_gambit_mode         = false;
+    e.opt_speculative_mode    = false;
     e.opt_threads             = threads;
     e.opt_hash_mb             = 64;
     e.opt_use_syzygy          = true;

@@ -344,6 +344,8 @@ int16_t eval_position(Engine *e) {
     }
 
     int mg = 0, eg = 0;
+    bool spec = e->opt_speculative_mode;
+    int mob_mg_acc = 0;
 
     Bitboard occ = e->occ_all;
     Bitboard wp  = e->bb[WHITE][PT_PAWN];
@@ -361,18 +363,19 @@ int16_t eval_position(Engine *e) {
     Bitboard passed_bb[2] = { 0, 0 };
     eval_pawns_bb(e, &mg, &eg, passed_bb);
 
-    /* Pawn material & PSTs */
+    /* Pawn material & PSTs (softened MG pawn weight in SpeculativeMode) */
+    int pawn_mat_mg = KS_UNLIKELY(spec) ? (MAT_MG[PT_PAWN] - 18) : MAT_MG[PT_PAWN];
     Bitboard b = wp;
     while (b) {
         int sq = bb_pop_lsb(&b);
-        mg += MAT_MG[PT_PAWN] + MG_PST[PT_PAWN][sq];
+        mg += pawn_mat_mg + MG_PST[PT_PAWN][sq];
         eg += MAT_EG[PT_PAWN] + EG_PST[PT_PAWN][sq];
     }
     b = bp;
     while (b) {
         int sq = bb_pop_lsb(&b);
         int psq = sq ^ 56;
-        mg -= MAT_MG[PT_PAWN] + MG_PST[PT_PAWN][psq];
+        mg -= pawn_mat_mg + MG_PST[PT_PAWN][psq];
         eg -= MAT_EG[PT_PAWN] + EG_PST[PT_PAWN][psq];
     }
 
@@ -401,7 +404,7 @@ int16_t eval_position(Engine *e) {
 
             Bitboard att = KNIGHT_ATT[sq];
             int mob = bb_popcount(att & safe_mob);
-            mg += sign * MOB_N_MG[mob];
+            mob_mg_acc += sign * MOB_N_MG[mob];
             eg += sign * MOB_N_EG[mob];
             if (att & opp_kz) { king_att_cnt[c]++; king_att_wgt[c] += 2; }
 
@@ -430,7 +433,7 @@ int16_t eval_position(Engine *e) {
             Bitboard att = bishop_attacks(sq, occ);
             int mob = bb_popcount(att & safe_mob);
             if (mob > 13) mob = 13;
-            mg += sign * MOB_B_MG[mob];
+            mob_mg_acc += sign * MOB_B_MG[mob];
             eg += sign * MOB_B_EG[mob];
             if (att & opp_kz) { king_att_cnt[c]++; king_att_wgt[c] += 2; }
 
@@ -458,7 +461,7 @@ int16_t eval_position(Engine *e) {
             Bitboard att = rook_attacks(sq, occ);
             int mob = bb_popcount(att & safe_mob);
             if (mob > 14) mob = 14;
-            mg += sign * MOB_R_MG[mob];
+            mob_mg_acc += sign * MOB_R_MG[mob];
             eg += sign * MOB_R_EG[mob];
             if (att & opp_kz) { king_att_cnt[c]++; king_att_wgt[c] += 3; }
 
@@ -493,11 +496,13 @@ int16_t eval_position(Engine *e) {
             Bitboard att = queen_attacks(sq, occ);
             int mob = bb_popcount(att & safe_mob);
             if (mob > 27) mob = 27;
-            mg += sign * MOB_Q_MG[mob];
+            mob_mg_acc += sign * MOB_Q_MG[mob];
             eg += sign * MOB_Q_EG[mob];
             if (att & opp_kz) { king_att_cnt[c]++; king_att_wgt[c] += 5; }
         }
     }
+
+    mg += KS_UNLIKELY(spec) ? ((mob_mg_acc * 135) / 100) : mob_mg_acc;
 
     /* 3b. Dynamic Passed-Pawn Evaluation (only runs when passed pawns exist!) */
     if (passed_bb[WHITE] | passed_bb[BLACK]) {
@@ -607,7 +612,9 @@ int16_t eval_position(Engine *e) {
                     int epsq = (c == WHITE) ? bb_lsb(opp_f) : bb_msb(opp_f);
                     int epr  = (c == WHITE) ? (epsq >> 3) : (7 - (epsq >> 3));
                     if (epr >= 2 && epr <= 4) {
-                        ks_mg -= STORM_PEN[epr];
+                        int sp = STORM_PEN[epr];
+                        if (KS_UNLIKELY(spec)) sp = (sp * 140) / 100;
+                        ks_mg -= sp;
                     }
                 }
             }
@@ -617,8 +624,16 @@ int16_t eval_position(Engine *e) {
         if (king_att_cnt[opp] >= 2) {
             int w = king_att_wgt[opp];
             int pen = (w * w * 3) / 2;
-            if (pen > 240) pen = 240;
+            if (KS_UNLIKELY(spec)) {
+                pen = (pen * 160) / 100;
+                if (pen > 380) pen = 380;
+            } else {
+                if (pen > 240) pen = 240;
+            }
             mg -= sign * pen;
+        } else if (KS_UNLIKELY(spec) && king_att_cnt[opp] == 1 && king_att_wgt[opp] >= 5) {
+            /* Reward early queen pressure on the enemy king zone in SpeculativeMode */
+            mg -= sign * 24;
         }
     }
 
@@ -668,6 +683,7 @@ int16_t eval_position(Engine *e) {
     if (e->halfmove_clock >= 20 && e->halfmove_clock < 100) {
         score = (score * (120 - e->halfmove_clock)) / 100;
     }
-    score += (e->stm == WHITE) ? 12 : -12;
+    int tempo = (KS_UNLIKELY(spec) && ph >= 12) ? 22 : 12;
+    score += (e->stm == WHITE) ? tempo : -tempo;
     return (int16_t)((e->stm == WHITE) ? score : -score);
 }

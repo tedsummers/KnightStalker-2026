@@ -248,6 +248,7 @@ typedef struct Engine {
     /* UCI options */
     bool     opt_own_book;
     bool     opt_gambit_mode;
+    bool     opt_speculative_mode;
     bool     opt_ponder;
     int      opt_hash_mb;
     int      opt_threads;

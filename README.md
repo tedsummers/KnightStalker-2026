@@ -58,6 +58,7 @@ Pre-built binaries are available on the [Releases](https://github.com/tedsummers
 | `Threads` | spin | `1` | `1` – `64` |
 | `OwnBook` | check | `true` | `true` / `false` |
 | `GambitMode` | check | `false` | `true` / `false` (steer into classic gambit lines from the embedded opening book) |
+| `SpeculativeMode` | check | `false` | `true` / `false` (romantic/aggressive middlegame: +60% king attack, +35% mobility, softened MG pawn weight) |
 | `Ponder` | check | `false` | `true` / `false` |
 | `Move Overhead` | spin | `10` | `0` – `5000` ms |
 | `UseSyzygy` | check | `true` | `true` / `false` (enable/disable Syzygy probing without clearing path) |
