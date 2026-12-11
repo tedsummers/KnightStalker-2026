@@ -346,7 +346,7 @@ static int16_t negamax(Engine *e, int ply, int depth, int16_t alpha, int16_t bet
     }
 
     /* 1b. Syzygy WDL Probe (3-7 pieces, direct zero-conversion Bitboard pass-through) */
-    if (!root_node && !is_excluded && syzygy_largest() > 0 &&
+    if (!root_node && !is_excluded && e->opt_use_syzygy && syzygy_largest() > 0 &&
         e->halfmove_clock == 0 && e->castling == 0) {
         int pieces = bb_popcount(e->occ_all);
         int limit  = e->opt_syzygy_probe_limit;
@@ -872,7 +872,7 @@ Move search_best_move(Engine *e) {
     }
 
     /* 3. Syzygy Root DTZ probe (instant optimal move when tablebases loaded) */
-    if (!e->pondering && syzygy_largest() > 0) {
+    if (!e->pondering && e->opt_use_syzygy && syzygy_largest() > 0) {
         Move tb_mv = MOVE_NONE;
         int16_t tb_sc = 0;
         int tb_dtz = 0;

@@ -167,7 +167,7 @@ void uci_report_pv(const Engine *e, int depth, int16_t score, uint64_t total_nod
     pos += snprintf(buf + pos, sizeof(buf) - (size_t)pos,
                     "nodes %" PRIu64 " nps %" PRIu64 " hashfull %d ",
                     total_nodes, nps, hashfull);
-    if (total_tbhits > 0 || syzygy_largest() > 0) {
+    if (total_tbhits > 0 || (e->opt_use_syzygy && syzygy_largest() > 0)) {
         pos += snprintf(buf + pos, sizeof(buf) - (size_t)pos, "tbhits %" PRIu64 " ", total_tbhits);
     }
     pos += snprintf(buf + pos, sizeof(buf) - (size_t)pos, "time %" PRId64 " pv", elapsed);
@@ -287,6 +287,13 @@ static void handle_setoption(Engine *e, char *line) {
         if (ov < 0) ov = 0;
         if (ov > 5000) ov = 5000;
         e->opt_move_overhead = ov;
+    } else if (ks_strcasecmp(name, "UseSyzygy") == 0) {
+        e->opt_use_syzygy = (ks_strcasecmp(val, "true") == 0);
+        ks_mutex_lock(&g_out_mtx);
+        fprintf(stdout, "info string Syzygy tablebase probing %s\n",
+                e->opt_use_syzygy ? "enabled" : "disabled");
+        fflush(stdout);
+        ks_mutex_unlock(&g_out_mtx);
     } else if (ks_strcasecmp(name, "SyzygyPath") == 0) {
         syzygy_init(val);
         unsigned largest = syzygy_largest();
@@ -571,6 +578,7 @@ void uci_loop(void) {
     engine.opt_hash_mb             = 64;
     engine.opt_threads             = 1;
     engine.opt_move_overhead       = 10;
+    engine.opt_use_syzygy          = true;
     engine.opt_syzygy_probe_depth  = 1;
     engine.opt_syzygy_probe_limit  = 7;
     engine.opt_syzygy_50_move_rule = true;
@@ -600,6 +608,7 @@ void uci_loop(void) {
                     "option name OwnBook type check default true\n"
                     "option name Ponder type check default false\n"
                     "option name Move Overhead type spin default 10 min 0 max 5000\n"
+                    "option name UseSyzygy type check default true\n"
                     "option name SyzygyPath type string default <empty>\n"
                     "option name SyzygyProbeDepth type spin default 1 min 1 max 100\n"
                     "option name Syzygy50MoveRule type check default true\n"
@@ -675,6 +684,7 @@ static int run_bench(int depth, int threads) {
     e.opt_own_book            = false;
     e.opt_threads             = threads;
     e.opt_hash_mb             = 64;
+    e.opt_use_syzygy          = true;
     e.opt_syzygy_probe_depth  = 1;
     e.opt_syzygy_probe_limit  = 7;
     e.opt_syzygy_50_move_rule = true;

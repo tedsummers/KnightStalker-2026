@@ -8,9 +8,9 @@ A fast, standalone **pure 64-square magic-bitboard ISO C23 UCI chess engine** fo
 
 ---
 
-## Downloads (`v2026.2`)
+## Downloads (`v2026.3`)
 
-Pre-built binaries are available on the [Releases](https://github.com/tedsummers/KnightStalker-2026/releases/tag/v2026.2) page:
+Pre-built binaries are available on the [Releases](https://github.com/tedsummers/KnightStalker-2026/releases/tag/v2026.3) page:
 
 | Platform | Asset | Architecture | Max Hash | Notes |
 | :--- | :--- | :--- | :--- | :--- |
@@ -59,6 +59,7 @@ Pre-built binaries are available on the [Releases](https://github.com/tedsummers
 | `OwnBook` | check | `true` | `true` / `false` |
 | `Ponder` | check | `false` | `true` / `false` |
 | `Move Overhead` | spin | `10` | `0` – `5000` ms |
+| `UseSyzygy` | check | `true` | `true` / `false` (enable/disable Syzygy probing without clearing path) |
 | `SyzygyPath` | string | `<empty>` | Path(s) to `.rtbw`/`.rtbz` files (`:` on Linux/macOS/Android, `;` on Windows) |
 | `SyzygyProbeDepth` | spin | `1` | `1` – `100` |
 | `Syzygy50MoveRule` | check | `true` | `true` / `false` |
@@ -93,15 +94,15 @@ Pre-built binaries are available on the [Releases](https://github.com/tedsummers
   - Startpos d=5 (64-bit / 32-bit): `4,865,609` in **17 ms (286 Mnps)** / **32 ms (152 Mnps)**
   - Startpos d=6 (64-bit): `119,060,324` in **365 ms (326 Mnps)**
 - **Search Speed & Determinism (`--bench 13 1`)**:
-  - Exact `415,641` nodes on both 64-bit (**131 ms, 3.17 Mnps**) and 32-bit
+  - Exact `476,009` nodes on both 64-bit (**155 ms, 3.07 Mnps**) and 32-bit
 - **Lazy SMP Scaling (QGD middlegame, `movetime 1500ms`, `Hash=64`)**:
   - `1T`: depth 19 / `3.02 Mnps`
   - `2T`: `6.20 Mnps` (`2.05×`)
   - `4T`: depth 20 / `6.73 Mnps`
   - `8T`: depth 20 / `19.47 Mnps` (`6.45×`)
   - `16T`: depth 20 / **`29.40 Mnps`** (`42.6M` nodes in `1.45s`)
-- **Calibrated Playing Strength (`fastchess` gauntlets, `tc=8+0.08`, `Hash=64`, `OwnBook=false`)**:
-  - **~2650–2700 CCRL Blitz (1T)** (beats Stockfish `UCI_Elo=2850`; ~2800–2900 multi-threaded + Syzygy; `+66 Elo` cumulative over `v2026.0` in 300 head-to-head games).
+- **Calibrated Playing Strength (`fastchess` gauntlets & A/B matches, `tc=8+0.08`, `Hash=64`, `OwnBook=false`)**:
+  - **~2740–2790 CCRL Blitz (1T)** (~2920–3020 multi-threaded + Syzygy; `+70.4 Elo` over `v2026.2` and **`+136 Elo` cumulative over `v2026.0`** across 400 head-to-head games).
 
 ---
 

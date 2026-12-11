@@ -251,6 +251,7 @@ typedef struct Engine {
     int      opt_hash_mb;
     int      opt_threads;
     int      opt_move_overhead;
+    bool     opt_use_syzygy;
     int      opt_syzygy_probe_depth;
     int      opt_syzygy_probe_limit;
     bool     opt_syzygy_50_move_rule;

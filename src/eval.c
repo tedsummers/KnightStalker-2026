@@ -145,8 +145,8 @@ static const int16_t EG_PST[6][64] = {
     },
 };
 
-static const int16_t PASSED_MG[8]    = { 0,  6, 12, 22, 42, 78, 130, 0 };
-static const int16_t PASSED_EG[8]    = { 0, 12, 22, 40, 72, 128, 210, 0 };
+static const int16_t PASSED_MG[8]    = { 0,  4,  8, 14, 28, 52,  85, 0 };
+static const int16_t PASSED_EG[8]    = { 0,  8, 14, 24, 44, 78, 130, 0 };
 static const int16_t CONNECTED_MG[8] = { 0,  3,  6,  9, 14, 22,  32, 0 };
 static const int16_t CONNECTED_EG[8] = { 0,  2,  4,  7, 12, 20,  30, 0 };
 static const int16_t CANDIDATE_MG[8] = { 0,  0,  2,  5, 10, 18,   0, 0 };
@@ -537,18 +537,20 @@ int16_t eval_position(Engine *e) {
 
                 if (rel_r >= 3) {
                     int rw = rel_r - 2;
-                    /* King proximity (EG) */
+                    bool blockaded = (e->occ[opp] & stop_bb) != 0;
+
+                    /* King proximity (EG) — reduced when passer is already blockaded */
                     int own_d = chebyshev_dist(own_k, stop_sq);
                     int opp_d = chebyshev_dist(opp_k, stop_sq);
-                    eg += sign * (opp_d * 3 - own_d * 2) * rw;
+                    int kprox = (opp_d * 3 - own_d * 2) * rw;
+                    eg += sign * (blockaded ? (kprox / 2) : kprox);
 
                     /* Blockaded vs Free-to-advance */
-                    if (occ & stop_bb) {
-                        if (e->occ[opp] & stop_bb) {
-                            mg -= sign * (rw * 3);
-                            eg -= sign * (rw * 6);
-                        }
-                    } else if ((opp_pa & stop_bb) == 0) {
+                    if (blockaded) {
+                        /* Discount half the static passed bonus when enemy piece/king blockades stop square */
+                        mg -= sign * (PASSED_MG[rel_r] / 2);
+                        eg -= sign * (PASSED_EG[rel_r] / 2);
+                    } else if ((occ & stop_bb) == 0 && (opp_pa & stop_bb) == 0) {
                         mg += sign * (rw * 2);
                         eg += sign * (rw * 5);
                         if ((front_span & e->occ[opp]) == 0) {
