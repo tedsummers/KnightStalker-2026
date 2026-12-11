@@ -255,6 +255,7 @@ typedef struct Engine {
     int      opt_syzygy_probe_depth;
     int      opt_syzygy_probe_limit;
     bool     opt_syzygy_50_move_rule;
+    bool     opt_use_felicity;
     bool     opt_felicity_root_probe;
 } Engine;
 

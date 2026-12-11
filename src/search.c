@@ -845,7 +845,7 @@ Move search_best_move(Engine *e) {
     if (e->root_move_count == 0) return MOVE_NONE;
 
     /* 2b. Felicity Root DTM probe (optional, exact shortest-mate when <= 5 pieces and 50-move safe) */
-    if (!e->pondering && e->opt_felicity_root_probe && felicity_num_tables() > 0 &&
+    if (!e->pondering && e->opt_use_felicity && e->opt_felicity_root_probe && felicity_num_tables() > 0 &&
         e->castling == 0 && bb_popcount(e->occ_all) <= 5) {
         char fen[128];
         board_to_fen(e, fen, sizeof(fen));

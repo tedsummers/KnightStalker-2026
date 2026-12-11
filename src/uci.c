@@ -317,6 +317,13 @@ static void handle_setoption(Engine *e, char *line) {
         e->opt_syzygy_probe_limit = lim;
     } else if (ks_strcasecmp(name, "Syzygy50MoveRule") == 0) {
         e->opt_syzygy_50_move_rule = (ks_strcasecmp(val, "true") == 0);
+    } else if (ks_strcasecmp(name, "UseFelicity") == 0) {
+        e->opt_use_felicity = (ks_strcasecmp(val, "true") == 0);
+        ks_mutex_lock(&g_out_mtx);
+        fprintf(stdout, "info string Felicity DTM tablebase probing %s\n",
+                e->opt_use_felicity ? "enabled" : "disabled");
+        fflush(stdout);
+        ks_mutex_unlock(&g_out_mtx);
     } else if (ks_strcasecmp(name, "FelicityPath") == 0) {
         int n = felicity_init(val);
         ks_mutex_lock(&g_out_mtx);
@@ -358,6 +365,14 @@ static void handle_felicity_check(Engine *e, char *line) {
         snprintf(fen, sizeof(fen), "%s", arg);
     } else {
         board_to_fen(e, fen, sizeof(fen));
+    }
+
+    if (!e->opt_use_felicity) {
+        ks_mutex_lock(&g_out_mtx);
+        fputs("info string Felicity check: disabled (setoption name UseFelicity value true)\n", stdout);
+        fflush(stdout);
+        ks_mutex_unlock(&g_out_mtx);
+        return;
     }
 
     if (felicity_num_tables() <= 0) {
@@ -582,6 +597,7 @@ void uci_loop(void) {
     engine.opt_syzygy_probe_depth  = 1;
     engine.opt_syzygy_probe_limit  = 7;
     engine.opt_syzygy_50_move_rule = true;
+    engine.opt_use_felicity        = true;
     engine.external_stop           = &g_stop_flag;
     engine.ponderhit_flag          = &g_ponderhit_flag;
 
@@ -613,6 +629,7 @@ void uci_loop(void) {
                     "option name SyzygyProbeDepth type spin default 1 min 1 max 100\n"
                     "option name Syzygy50MoveRule type check default true\n"
                     "option name SyzygyProbeLimit type spin default 7 min 0 max 7\n"
+                    "option name UseFelicity type check default true\n"
                     "option name FelicityPath type string default <empty>\n"
                     "option name FelicityRootProbe type check default false\n"
                     "option name Clear Hash type button\n"
@@ -688,6 +705,7 @@ static int run_bench(int depth, int threads) {
     e.opt_syzygy_probe_depth  = 1;
     e.opt_syzygy_probe_limit  = 7;
     e.opt_syzygy_50_move_rule = true;
+    e.opt_use_felicity        = true;
     e.max_depth               = depth;
     e.silent                  = true;
 

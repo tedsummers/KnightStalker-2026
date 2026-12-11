@@ -64,6 +64,7 @@ Pre-built binaries are available on the [Releases](https://github.com/tedsummers
 | `SyzygyProbeDepth` | spin | `1` | `1` – `100` |
 | `Syzygy50MoveRule` | check | `true` | `true` / `false` |
 | `SyzygyProbeLimit` | spin | `7` | `0` – `7` pieces |
+| `UseFelicity` | check | `true` | `true` / `false` (enable/disable Felicity DTM probing without clearing path) |
 | `FelicityPath` | string | `<empty>` | Path to Felicity 3–5 piece `.fegtb` chess tablebase folder |
 | `FelicityRootProbe` | check | `false` | `true` / `false` (root-only exact DTM move when 50-move safe) |
 | `Clear Hash` | button | — | Clears transposition table |
