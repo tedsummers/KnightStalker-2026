@@ -33,17 +33,17 @@ Pre-built binaries are available on the [Releases](https://github.com/tedsummers
   - 64-byte aligned buckets using Hyatt lockless XOR (`_Atomic uint64_t`), mate-ply normalization, `hashfull` reporting, and **up to 8192 MB Hash** on 64-bit (`1024 MB` on 32-bit) with instant demand-zeroed allocation (`VirtualAlloc` on Windows, `calloc` on POSIX) and graceful RAM step-down.
 - **Lazy SMP Multi-Threading & Modern Search** (`src/search.c`):
   - `1–64` threads with depth staggering and shared lockless TT.
-  - 128-ply search & full triangular PV, Interior PVS, `128×64` logarithmic LMR, **Singular Extensions + Multi-Cut** (`ply < 2 * root_depth`), **ProbCut**, uncapped **Adaptive Null-Move Pruning** with dynamic zugzwang guard, Reverse Futility Pruning, Razoring, IIR, LMP, Futility Pruning, SEE pruning, gradual aspiration windows, and staged move ordering (`TT -> MVV-LVA/SEE/CapHist -> 2 Killers -> Countermove -> Butterfly + 1-ply ContHist + 2-ply Follow-up History w/ Malus`).
+  - 128-ply search & full triangular PV, Interior PVS, `128×64` `cutnode`-aware logarithmic LMR with post-LMR deeper/shallower re-search, **Singular & Double Extensions + Multi-Cut** (`ply < 2 * root_depth`), passed-pawn 7th-rank push extensions, **ProbCut**, uncapped **Adaptive Null-Move Pruning** with endgame zugzwang verification (`depth >= 12`), TT-refined Reverse Futility Pruning, Razoring, IIR, check-safe LMP / Futility / SEE / History Leaf Pruning, gradual aspiration windows, and staged move ordering (`TT -> MVV-LVA/SEE/CapHist -> 2 Killers -> Countermove -> Butterfly + 1-ply ContHist + 2-ply Follow-up History w/ Malus`).
   - Full FIDE draw rules (O(1) Zobrist repetition, 50-move rule, insufficient material), underpromotions, exact forced-mate solver (`go mate N`), node-fraction game-clock time management, `Move Overhead`, `Ponder`/`ponderhit`, and safe handling of zero/negative clocks.
 - **Bitboard Tapered Evaluation & Endgame Knowledge** (`src/eval.c`, `src/endgame.c`, `src/syzygy.c`, `src/felicity_bridge.cpp`):
   - 24-point MG/EG PeSTO PSTs, 4096-entry per-thread Pawn Hash Table (passed, candidate passed, connected passed, doubled, isolated/half-open isolated, backward, and rank-scaled connected/phalanx pawns).
-  - Dynamic passed-pawn evaluation (rook behind/in front of passer, endgame king proximity, blockaded vs. free/clear-path bonuses, and Rule of the Square for unstoppable pawn-endgame passers).
-  - Safe mobility, supported knight outposts, bishop pair, open/semi-open/7th-rank rooks, castled king pawn-shield + open/semi-open king files + enemy pawn storm + quadratic attack-zone safety, mop-up, and opposite-colored bishop scaling.
+  - Dynamic passed-pawn evaluation (rook behind/in front of passer, endgame king proximity, enemy-blockaded passer discount, free/clear-path bonuses, and Rule of the Square for unstoppable pawn-endgame passers).
+  - Safe mobility, supported knight outposts, bishop pair, single-bishop color-complex (bad bishop) penalty, connected rooks, open/semi-open/7th-rank rooks, castled king pawn-shield + open/semi-open king files + enemy pawn storm + quadratic attack-zone safety, mop-up, opposite-colored bishop scaling, drawish pawnless/1-pawn endgame scaling, and 50-move progress scaling.
   - **Built-in 24 KB exact KPK retrograde bitbase** (196,608 states) + `KBNK` matching-color corner drive, `KBPK` wrong-bishop rook-pawn draw, and `KQKP` 7th-rank recognizers.
-  - **Syzygy 3–7 Piece Tablebases** (MIT Fathom, zero-conversion direct bitboard pass-through, in-search WDL + root DTZ, `tbhits` reporting).
-  - **Felicity 3–5 Piece DTM Tablebases** (optional MIT `nguyenpham/FelicityEgtb` prober): exact shortest-mate distance (`Mate in N`), full DTM PV line, 50-move-rule safety check (`halfmove_clock + dtm_plies <= 100`), optional root-DTM probing (`FelicityRootProbe`), and on-demand `felicity` UCI / `--felicity` CLI endgame checking.
-  - **Embedded Opening Book** (`src/book.c`) with strict legality validation and transposition matching (`OwnBook`).
-- **Playing Style**: Classical, active, and tactically sharp—values piece mobility, bishop pair, outposts, and concrete kingside attacks when queens are on the board, paired with clinical endgame conversion.
+  - **Syzygy 3–7 Piece Tablebases** (MIT Fathom, zero-conversion direct bitboard pass-through, in-search WDL + root DTZ, piece-count-aware probe depth to prevent 6/7-piece disk thrashing, `UseSyzygy` toggle, `tbhits` reporting).
+  - **Felicity 3–5 Piece DTM Tablebases** (optional MIT `nguyenpham/FelicityEgtb` prober): exact shortest-mate distance (`Mate in N`), full DTM PV line, 50-move-rule safety check (`halfmove_clock + dtm_plies <= 100`), `UseFelicity` toggle, optional root-DTM probing (`FelicityRootProbe`), and on-demand `felicity` UCI / `--felicity` CLI endgame checking.
+  - **Embedded 1991 Opening Book & Personality Modes** (`src/book.c`, `src/eval.c`): strict legality validation and transposition matching (`OwnBook`), optional **`GambitMode`** (unlocks & prioritizes 14 classic White/Black gambits from the embedded 1991 book: King's, Evans, Danish, Vienna, Smith-Morra, Sicilian Wing, Queen's, Blackmar-Diemer, Budapest, Benko, Albin, Latvian, Elephant, and Schliemann), and optional **`SpeculativeMode`** (romantic, Tal-like middlegame with softened MG pawn weight, `+35%` MG mobility, `+60%` king-attack danger, and `+40%` pawn-storm pressure).
+- **Playing Style**: Classical, active, and tactically sharp by default—values piece mobility, bishop pair, connected rooks, outposts, and concrete kingside attacks, paired with clinical endgame conversion. Enable `GambitMode` and/or `SpeculativeMode` for romantic, sacrificial chess.
 
 ---
 
@@ -97,7 +97,7 @@ Pre-built binaries are available on the [Releases](https://github.com/tedsummers
   - Startpos d=5 (64-bit / 32-bit): `4,865,609` in **17 ms (286 Mnps)** / **32 ms (152 Mnps)**
   - Startpos d=6 (64-bit): `119,060,324` in **365 ms (326 Mnps)**
 - **Search Speed & Determinism (`--bench 13 1`)**:
-  - Exact `476,009` nodes on both 64-bit (**155 ms, 3.07 Mnps**) and 32-bit
+  - Exact `476,009` nodes on both 64-bit (**153 ms, 3.11 Mnps**) and 32-bit (**210 ms, 2.27 Mnps**)
 - **Lazy SMP Scaling (QGD middlegame, `movetime 1500ms`, `Hash=64`)**:
   - `1T`: depth 19 / `3.02 Mnps`
   - `2T`: `6.20 Mnps` (`2.05×`)
