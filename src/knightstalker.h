@@ -134,6 +134,10 @@ constexpr int MAX_MOVES      = 256;
 constexpr int MAX_GAME_HIST  = 2048;
 constexpr int PAWN_HASH_SIZE = 4096;
 constexpr int PAWN_HASH_MASK = PAWN_HASH_SIZE - 1;
+constexpr int CORR_HIST_SIZE = 16384;
+constexpr int CORR_HIST_MASK = CORR_HIST_SIZE - 1;
+constexpr int NP_CORR_SIZE   = 8192;
+constexpr int NP_CORR_MASK   = NP_CORR_SIZE - 1;
 constexpr int MAX_THREADS    = 64;
 constexpr int MOVE_POOL_SIZE = 2 * MAX_PLY * MAX_MOVES + 512;
 
@@ -148,6 +152,7 @@ typedef struct {
 typedef struct {
     uint64_t hash;
     uint64_t pawn_hash;
+    uint64_t nonpawn_hash[2];
     int      halfmove;
     uint8_t  castling;
     uint8_t  ep_sq;         /* 0..63 or SQ_NONE (64) */
@@ -182,6 +187,7 @@ typedef struct Engine {
     uint8_t  ep_sq;            /* En passant target square (0..63) or SQ_NONE (64) */
     uint64_t hash;
     uint64_t pawn_hash;
+    uint64_t nonpawn_hash[2];
     int      halfmove_clock;
     int      non_pawn_mat[2];
     int      phase;            /* 0..24 tapered phase (N=1, B=1, R=2, Q=4) */
@@ -203,6 +209,9 @@ typedef struct Engine {
     int16_t  cap_hist[16][64][6];     /* [moved_pc][to][victim_pt] */
     int16_t  cont_hist[16][64][64];   /* 1-ply continuation [prev_pc][prev_to][to] */
     int16_t  follow_hist[16][64][64]; /* 2-ply follow-up [prev2_pc][prev2_to][to] */
+    int16_t  pawn_corr[2][CORR_HIST_SIZE];     /* Pawn-structure eval correction history */
+    int16_t  nonpawn_corr[2][2][NP_CORR_SIZE]; /* Non-pawn piece eval correction [stm][color][hash] */
+    int16_t  cont_corr[2][16][64];             /* 1-ply continuation eval correction [stm][prev_pc][prev_to] */
     PawnHashEntry pawn_tt[PAWN_HASH_SIZE];
 
     /* Triangular PV table (full 128-ply depth with exact Move flags) */

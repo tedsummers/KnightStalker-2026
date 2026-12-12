@@ -92,9 +92,12 @@ void search_clear_all(Engine *e) {
     memset(e->countermove, 0, sizeof(e->countermove));
     memset(e->butterfly,   0, sizeof(e->butterfly));
     memset(e->cap_hist,    0, sizeof(e->cap_hist));
-    memset(e->cont_hist,   0, sizeof(e->cont_hist));
-    memset(e->follow_hist, 0, sizeof(e->follow_hist));
-    memset(e->pawn_tt,     0, sizeof(e->pawn_tt));
+    memset(e->cont_hist,    0, sizeof(e->cont_hist));
+    memset(e->follow_hist,  0, sizeof(e->follow_hist));
+    memset(e->pawn_corr,    0, sizeof(e->pawn_corr));
+    memset(e->nonpawn_corr, 0, sizeof(e->nonpawn_corr));
+    memset(e->cont_corr,    0, sizeof(e->cont_corr));
+    memset(e->pawn_tt,      0, sizeof(e->pawn_tt));
     for (int i = 0; i < PLY_STACK_SIZE; i++) {
         e->stack[i].killer1       = MOVE_NONE;
         e->stack[i].killer2       = MOVE_NONE;
@@ -171,6 +174,48 @@ static inline void hist_gravity(int16_t *entry, int bonus) {
     *entry = (int16_t)v;
 }
 
+/* Multi-table eval correction history (128 units = 1 cp, clamped +/-128 cp per table) */
+static inline void corr_entry_update(int16_t *entry, int scaled, int weight) {
+    int v = ((int)(*entry) * (256 - weight) + scaled * weight) / 256;
+    if (v > 16384) v = 16384;
+    else if (v < -16384) v = -16384;
+    *entry = (int16_t)v;
+}
+
+static inline int16_t adjust_eval_corr(const Engine *e, int ply, int16_t raw_eval) {
+    uint8_t us = e->stm;
+    int corr = e->pawn_corr[us][e->pawn_hash & CORR_HIST_MASK]
+             + (e->nonpawn_corr[us][WHITE][e->nonpawn_hash[WHITE] & NP_CORR_MASK]
+              + e->nonpawn_corr[us][BLACK][e->nonpawn_hash[BLACK] & NP_CORR_MASK]) / 2;
+    if (ply > 0) {
+        const PlyState *prev = &e->stack[PLY_BASE + ply - 1];
+        if (prev->cur_move != MOVE_NONE && prev->moved_pc != NO_PIECE) {
+            corr += e->cont_corr[us][prev->moved_pc][move_to(prev->cur_move)] / 2;
+        }
+    }
+    int v = (int)raw_eval + corr / 128;
+    if (v >= TB_SCORE_WIN - 100) v = TB_SCORE_WIN - 101;
+    else if (v <= TB_SCORE_LOSS + 100) v = TB_SCORE_LOSS + 101;
+    return (int16_t)v;
+}
+
+static inline void update_eval_corr(Engine *e, int ply, int depth, int diff) {
+    uint8_t us = e->stm;
+    int scaled = diff * 128;
+    if (scaled > 16384) scaled = 16384;
+    else if (scaled < -16384) scaled = -16384;
+    int weight = (depth + 1 < 16) ? (depth + 1) : 16;
+    corr_entry_update(&e->pawn_corr[us][e->pawn_hash & CORR_HIST_MASK], scaled, weight);
+    corr_entry_update(&e->nonpawn_corr[us][WHITE][e->nonpawn_hash[WHITE] & NP_CORR_MASK], scaled, weight);
+    corr_entry_update(&e->nonpawn_corr[us][BLACK][e->nonpawn_hash[BLACK] & NP_CORR_MASK], scaled, weight);
+    if (ply > 0) {
+        const PlyState *prev = &e->stack[PLY_BASE + ply - 1];
+        if (prev->cur_move != MOVE_NONE && prev->moved_pc != NO_PIECE) {
+            corr_entry_update(&e->cont_corr[us][prev->moved_pc][move_to(prev->cur_move)], scaled, weight);
+        }
+    }
+}
+
 static inline int mvv_lva_score(const Engine *e, Move m) {
     uint8_t vpt = move_is_ep(m) ? PT_PAWN
                 : (e->board[move_to(m)] != NO_PIECE ? pc_type(e->board[move_to(m)]) : PT_NONE);
@@ -224,10 +269,12 @@ static int16_t qsearch(Engine *e, int ply, int16_t alpha, int16_t beta, bool in_
         }
     }
 
+    int16_t raw_eval  = -SCORE_INF;
     int16_t stand_pat = -SCORE_INF;
     int16_t best_score = -SCORE_INF;
     if (!in_check) {
-        stand_pat = (tt_hit && tte.static_eval != TT_EVAL_NONE) ? tte.static_eval : eval_position(e);
+        raw_eval  = (tt_hit && tte.static_eval != TT_EVAL_NONE) ? tte.static_eval : eval_position(e);
+        stand_pat = adjust_eval_corr(e, ply, raw_eval);
         best_score = stand_pat;
         if (stand_pat >= beta) return stand_pat;
         if (stand_pat > alpha) alpha = stand_pat;
@@ -290,7 +337,7 @@ static int16_t qsearch(Engine *e, int ply, int16_t alpha, int16_t beta, bool in_
 
     uint8_t bound = (best_score >= beta) ? TT_LOWER : (best_score > orig_alpha ? TT_EXACT : TT_UPPER);
     tt_store(e->tt, e->hash, ply, in_check ? 0 : -1, bound, best_score,
-             in_check ? TT_EVAL_NONE : stand_pat, best_move);
+             in_check ? TT_EVAL_NONE : raw_eval, best_move);
     return best_score;
 }
 
@@ -383,12 +430,14 @@ static int16_t negamax(Engine *e, int ply, int depth, int16_t alpha, int16_t bet
         }
     }
 
-    /* Static evaluation, TT-refined eval, & improving flag */
+    /* Static evaluation, correction history, TT-refined eval, & improving flag */
+    int16_t raw_eval    = 0;
     int16_t static_eval = 0;
     int16_t eval = 0;
     bool improving = false;
     if (!in_check) {
-        static_eval = (tt_hit && tte.static_eval != TT_EVAL_NONE) ? tte.static_eval : eval_position(e);
+        raw_eval    = (tt_hit && tte.static_eval != TT_EVAL_NONE) ? tte.static_eval : eval_position(e);
+        static_eval = adjust_eval_corr(e, ply, raw_eval);
         st->static_eval = static_eval;
         eval = static_eval;
         if (tt_hit && tte.score < TB_SCORE_WIN - 100 && tte.score > TB_SCORE_LOSS + 100) {
@@ -749,8 +798,15 @@ static int16_t negamax(Engine *e, int ply, int depth, int16_t alpha, int16_t bet
 
     if (!is_excluded) {
         uint8_t bound = (best_score >= beta) ? TT_LOWER : (best_score > orig_alpha ? TT_EXACT : TT_UPPER);
+        if (!in_check &&
+            (best_move == MOVE_NONE || !move_is_tactical(best_move)) &&
+            best_score < TB_SCORE_WIN - 100 && best_score > TB_SCORE_LOSS + 100 &&
+            !(bound == TT_LOWER && best_score <= static_eval) &&
+            !(bound == TT_UPPER && best_score >= static_eval)) {
+            update_eval_corr(e, ply, depth, (int)best_score - (int)static_eval);
+        }
         tt_store(e->tt, e->hash, ply, depth, bound, best_score,
-                 in_check ? TT_EVAL_NONE : static_eval, best_move);
+                 in_check ? TT_EVAL_NONE : raw_eval, best_move);
     }
     return best_score;
 }

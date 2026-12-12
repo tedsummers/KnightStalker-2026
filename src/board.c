@@ -31,8 +31,10 @@ void board_clear(Engine *e) {
     e->king_sq[BLACK] = SQ_E8;
     e->castling       = 0;
     e->ep_sq          = SQ_NONE;
-    e->hash           = 0;
-    e->pawn_hash      = 0;
+    e->hash            = 0;
+    e->pawn_hash       = 0;
+    e->nonpawn_hash[0] = 0;
+    e->nonpawn_hash[1] = 0;
     e->halfmove_clock = 0;
     e->non_pawn_mat[WHITE] = 0;
     e->non_pawn_mat[BLACK] = 0;
@@ -54,6 +56,7 @@ static inline void put_piece(Engine *e, uint8_t pc, int sq) {
 
 void board_recompute_state(Engine *e) {
     uint64_t h = 0, ph = 0;
+    uint64_t nph[2] = { 0, 0 };
     int phase = 0;
     int npm[2] = { 0, 0 };
 
@@ -69,11 +72,14 @@ void board_recompute_state(Engine *e) {
         h ^= k;
         if (pt == PT_PAWN) {
             ph ^= k;
-        } else if (pt == PT_KING) {
-            e->king_sq[c] = (uint8_t)sq;
         } else {
-            npm[c] += SEE_PIECE_VAL[pt];
-            phase  += PHASE_INC[pt];
+            nph[c] ^= k;
+            if (pt == PT_KING) {
+                e->king_sq[c] = (uint8_t)sq;
+            } else {
+                npm[c] += SEE_PIECE_VAL[pt];
+                phase  += PHASE_INC[pt];
+            }
         }
     }
     e->occ_all = e->occ[WHITE] | e->occ[BLACK];
@@ -83,6 +89,8 @@ void board_recompute_state(Engine *e) {
 
     e->hash            = h;
     e->pawn_hash       = ph;
+    e->nonpawn_hash[0] = nph[0];
+    e->nonpawn_hash[1] = nph[1];
     e->phase           = phase;
     e->non_pawn_mat[0] = npm[0];
     e->non_pawn_mat[1] = npm[1];
@@ -401,15 +409,19 @@ void do_move(Engine *e, int ply, Move mv) {
     e->nodes++;
 
     PlyState *st = &e->stack[p];
-    st->hash        = e->hash;
-    st->pawn_hash   = e->pawn_hash;
-    st->halfmove    = e->halfmove_clock;
-    st->castling    = e->castling;
-    st->ep_sq       = e->ep_sq;
-    st->cur_move    = mv;
+    st->hash            = e->hash;
+    st->pawn_hash       = e->pawn_hash;
+    st->nonpawn_hash[0] = e->nonpawn_hash[0];
+    st->nonpawn_hash[1] = e->nonpawn_hash[1];
+    st->halfmove        = e->halfmove_clock;
+    st->castling        = e->castling;
+    st->ep_sq           = e->ep_sq;
+    st->cur_move        = mv;
 
     uint64_t h  = e->hash;
     uint64_t ph = e->pawn_hash;
+    uint64_t nph0 = e->nonpawn_hash[0];
+    uint64_t nph1 = e->nonpawn_hash[1];
 
     if (e->ep_sq < 64u) {
         h ^= ZOBRIST_EP[sq_file(e->ep_sq)];
@@ -429,8 +441,11 @@ void do_move(Engine *e, int ply, Move mv) {
     e->bb[us][pt] ^= from_bb;
     e->occ[us]    ^= from_bb;
     e->board[from] = NO_PIECE;
-    h ^= ZOBRIST_PC[pc][from];
-    if (pt == PT_PAWN) ph ^= ZOBRIST_PC[pc][from];
+    uint64_t kf = ZOBRIST_PC[pc][from];
+    h ^= kf;
+    if (pt == PT_PAWN) ph ^= kf;
+    else if (us == WHITE) nph0 ^= kf;
+    else                  nph1 ^= kf;
 
     /* Handle capture on 'to' */
     if (cap != NO_PIECE) {
@@ -442,6 +457,8 @@ void do_move(Engine *e, int ply, Move mv) {
         if (cpt == PT_PAWN) {
             ph ^= kc;
         } else {
+            if (opp == WHITE) nph0 ^= kc;
+            else              nph1 ^= kc;
             e->non_pawn_mat[opp] -= SEE_PIECE_VAL[cpt];
             e->phase             -= PHASE_INC[cpt];
         }
@@ -465,8 +482,11 @@ void do_move(Engine *e, int ply, Move mv) {
     e->bb[us][final_pt] |= to_bb;
     e->occ[us]          |= to_bb;
     e->board[to]         = final_pc;
-    h ^= ZOBRIST_PC[final_pc][to];
-    if (final_pt == PT_PAWN) ph ^= ZOBRIST_PC[final_pc][to];
+    uint64_t kt = ZOBRIST_PC[final_pc][to];
+    h ^= kt;
+    if (final_pt == PT_PAWN) ph ^= kt;
+    else if (us == WHITE) nph0 ^= kt;
+    else                  nph1 ^= kt;
 
     if (pt == PT_KING) {
         e->king_sq[us] = (uint8_t)to;
@@ -479,7 +499,10 @@ void do_move(Engine *e, int ply, Move mv) {
             e->occ[us]         ^= r_mask;
             e->board[r_from]    = NO_PIECE;
             e->board[r_to]      = rook_pc;
-            h ^= ZOBRIST_PC[rook_pc][r_from] ^ ZOBRIST_PC[rook_pc][r_to];
+            uint64_t kr = ZOBRIST_PC[rook_pc][r_from] ^ ZOBRIST_PC[rook_pc][r_to];
+            h ^= kr;
+            if (us == WHITE) nph0 ^= kr;
+            else             nph1 ^= kr;
         }
     } else if (flags == MF_DOUBLE_PUSH) {
         e->ep_sq = (uint8_t)((from + to) >> 1);
@@ -503,10 +526,12 @@ void do_move(Engine *e, int ply, Move mv) {
         e->castling = new_cr;
     }
 
-    e->occ_all   = e->occ[WHITE] | e->occ[BLACK];
-    e->hash      = h ^ ZOBRIST_STM;
-    e->pawn_hash = ph;
-    e->stm       = opp;
+    e->occ_all         = e->occ[WHITE] | e->occ[BLACK];
+    e->hash            = h ^ ZOBRIST_STM;
+    e->pawn_hash       = ph;
+    e->nonpawn_hash[0] = nph0;
+    e->nonpawn_hash[1] = nph1;
+    e->stm             = opp;
 }
 
 void undo_move(Engine *e, int ply, Move mv) {
@@ -572,20 +597,24 @@ void undo_move(Engine *e, int ply, Move mv) {
         e->board[cap_sq]     = make_piece(opp, PT_PAWN);
     }
 
-    e->occ_all        = e->occ[WHITE] | e->occ[BLACK];
-    e->hash           = st->hash;
-    e->pawn_hash      = st->pawn_hash;
-    e->halfmove_clock = st->halfmove;
-    e->castling       = st->castling;
-    e->ep_sq          = st->ep_sq;
+    e->occ_all         = e->occ[WHITE] | e->occ[BLACK];
+    e->hash            = st->hash;
+    e->pawn_hash       = st->pawn_hash;
+    e->nonpawn_hash[0] = st->nonpawn_hash[0];
+    e->nonpawn_hash[1] = st->nonpawn_hash[1];
+    e->halfmove_clock  = st->halfmove;
+    e->castling        = st->castling;
+    e->ep_sq           = st->ep_sq;
 }
 
 void do_null_move(Engine *e, int ply) {
     int p = PLY_BASE + ply;
     PlyState *st = &e->stack[p];
-    st->hash        = e->hash;
-    st->pawn_hash   = e->pawn_hash;
-    st->halfmove    = e->halfmove_clock;
+    st->hash            = e->hash;
+    st->pawn_hash       = e->pawn_hash;
+    st->nonpawn_hash[0] = e->nonpawn_hash[0];
+    st->nonpawn_hash[1] = e->nonpawn_hash[1];
+    st->halfmove        = e->halfmove_clock;
     st->castling    = e->castling;
     st->ep_sq       = e->ep_sq;
     st->cur_move    = MOVE_NONE;
@@ -606,9 +635,11 @@ void undo_null_move(Engine *e, int ply) {
     int p = PLY_BASE + ply;
     const PlyState *st = &e->stack[p];
     e->stm ^= 1u;
-    e->hash           = st->hash;
-    e->pawn_hash      = st->pawn_hash;
-    e->halfmove_clock = st->halfmove;
+    e->hash            = st->hash;
+    e->pawn_hash       = st->pawn_hash;
+    e->nonpawn_hash[0] = st->nonpawn_hash[0];
+    e->nonpawn_hash[1] = st->nonpawn_hash[1];
+    e->halfmove_clock  = st->halfmove;
     e->castling       = st->castling;
     e->ep_sq          = st->ep_sq;
 }
