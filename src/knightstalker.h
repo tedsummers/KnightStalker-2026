@@ -296,6 +296,7 @@ bool     is_insufficient_material(const Engine *e);
 int      gen_captures(const Engine *e, Move *out);
 int      gen_quiets(const Engine *e, Move *out);
 int      gen_legal_moves(const Engine *e, Move *out);
+bool     is_move_pseudo_legal(const Engine *e, Move mv);
 
 /* ---- eval.c ---- */
 int16_t  eval_position(Engine *e);

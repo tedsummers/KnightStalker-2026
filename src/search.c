@@ -524,7 +524,7 @@ static int16_t negamax(Engine *e, int ply, int depth, int16_t alpha, int16_t bet
                 undo_move(e, ply, pm);
                 if (e->abort_search) return 0;
                 if (pc_sc >= pc_beta) {
-                    tt_store(e->tt, e->hash, ply, pc_depth, TT_LOWER, pc_sc, static_eval, pm);
+                    tt_store(e->tt, e->hash, ply, pc_depth, TT_LOWER, pc_sc, raw_eval, pm);
                     return pc_sc;
                 }
             }
@@ -536,20 +536,11 @@ static int16_t negamax(Engine *e, int ply, int depth, int16_t alpha, int16_t bet
         depth--;
     }
 
-    /* 6. Move Generation & Staged Scoring */
+    /* 6. Staged Move Picker (TT -> Good Caps -> Killers/CM -> Quiets -> Bad Caps) */
     int pool_slot = is_excluded ? (ply + MAX_PLY) : ply;
     Move *moves = &e->move_pool[pool_slot * MAX_MOVES];
     int32_t *scores = &e->score_pool[pool_slot * MAX_MOVES];
-    int count;
-    Bitboard pinned = 0;
-    if (in_check) {
-        count = gen_legal_moves(e, moves);
-    } else {
-        int n_cap = gen_captures(e, moves);
-        int n_q   = gen_quiets(e, moves + n_cap);
-        count     = n_cap + n_q;
-        pinned    = pinned_pieces(e, e->stm);
-    }
+    Bitboard pinned = in_check ? 0 : pinned_pieces(e, e->stm);
 
     /* 1-ply countermove/cont_hist + 2-ply follow_hist context */
     Move prev_mv  = (ply > 0) ? e->stack[p - 1].cur_move : MOVE_NONE;
@@ -564,30 +555,51 @@ static int16_t negamax(Engine *e, int ply, int depth, int16_t alpha, int16_t bet
     Move k1 = st->killer1;
     Move k2 = st->killer2;
 
-    for (int i = 0; i < count; i++) {
-        Move m = moves[i];
-        if (tt_move != MOVE_NONE && m == tt_move) {
-            scores[i] = 2000000;
-        } else if (move_is_tactical(m)) {
-            int see_v  = see_exact(e, m);
-            int mvvlva = mvv_lva_score(e, m);
-            uint8_t vpt = move_is_ep(m) ? PT_PAWN
-                        : (e->board[move_to(m)] != NO_PIECE ? pc_type(e->board[move_to(m)]) : PT_PAWN);
-            int ch = e->cap_hist[e->board[move_from(m)]][move_to(m)][vpt];
-            if (see_v >= 0) scores[i] = 1000000 + mvvlva + ch;
-            else            scores[i] = -200000 + mvvlva + ch;
-        } else if (m == k1) {
-            scores[i] = 900000;
-        } else if (m == k2) {
-            scores[i] = 890000;
-        } else if (m == cm_move && cm_move != MOVE_NONE) {
-            scores[i] = 880000;
-        } else {
-            int mf = move_from(m), mt = move_to(m);
-            int h = e->butterfly[e->stm][mf][mt];
-            if (prev_pc != NO_PIECE)  h += e->cont_hist[prev_pc][prev_to][mt];
-            if (prev2_pc != NO_PIECE) h += e->follow_hist[prev2_pc][prev2_to][mt] / 2;
-            scores[i] = h;
+    enum {
+        MP_EVASIONS = 0,
+        MP_TT,
+        MP_GEN_CAP,
+        MP_GOOD_CAP,
+        MP_KILLER1,
+        MP_KILLER2,
+        MP_COUNTERMOVE,
+        MP_GEN_QUIET,
+        MP_QUIETS,
+        MP_BAD_CAP,
+        MP_DONE
+    };
+    int mp_stage = in_check ? MP_EVASIONS : MP_TT;
+    int mp_idx   = 0;
+    int mp_count = 0;
+    int mp_bad   = 0;
+    Move skip_k1 = MOVE_NONE, skip_k2 = MOVE_NONE, skip_cm = MOVE_NONE;
+
+    if (in_check) {
+        mp_count = gen_legal_moves(e, moves);
+        for (int i = 0; i < mp_count; i++) {
+            Move m = moves[i];
+            if (tt_move != MOVE_NONE && m == tt_move) {
+                scores[i] = 2000000;
+            } else if (move_is_tactical(m)) {
+                int see_v  = see_exact(e, m);
+                int mvvlva = mvv_lva_score(e, m);
+                uint8_t vpt = move_is_ep(m) ? PT_PAWN
+                            : (e->board[move_to(m)] != NO_PIECE ? pc_type(e->board[move_to(m)]) : PT_PAWN);
+                int ch = e->cap_hist[e->board[move_from(m)]][move_to(m)][vpt];
+                scores[i] = (see_v >= 0 ? 1000000 : -200000) + mvvlva + ch;
+            } else if (m == k1) {
+                scores[i] = 900000;
+            } else if (m == k2) {
+                scores[i] = 890000;
+            } else if (m == cm_move && cm_move != MOVE_NONE) {
+                scores[i] = 880000;
+            } else {
+                int mf = move_from(m), mt = move_to(m);
+                int h = e->butterfly[e->stm][mf][mt];
+                if (prev_pc != NO_PIECE)  h += e->cont_hist[prev_pc][prev_to][mt];
+                if (prev2_pc != NO_PIECE) h += e->follow_hist[prev2_pc][prev2_to][mt] / 2;
+                scores[i] = h;
+            }
         }
     }
 
@@ -603,9 +615,132 @@ static int16_t negamax(Engine *e, int ply, int depth, int16_t alpha, int16_t bet
 
     bool tt_capture = (tt_move != MOVE_NONE && move_is_tactical(tt_move));
 
-    for (int i = 0; i < count; i++) {
-        Move mv = pick_best_move(moves, scores, i, count);
-        int32_t m_order_score = scores[i];
+    for (;;) {
+        Move mv = MOVE_NONE;
+        int32_t m_order_score = 0;
+
+        while (mv == MOVE_NONE && mp_stage != MP_DONE) {
+            switch (mp_stage) {
+                case MP_EVASIONS:
+                    if (mp_idx < mp_count) {
+                        mv = pick_best_move(moves, scores, mp_idx, mp_count);
+                        m_order_score = scores[mp_idx++];
+                    } else {
+                        mp_stage = MP_DONE;
+                    }
+                    break;
+                case MP_TT:
+                    mp_stage = MP_GEN_CAP;
+                    if (tt_move != MOVE_NONE && is_move_pseudo_legal(e, tt_move)) {
+                        mv = tt_move;
+                        m_order_score = 2000000;
+                    }
+                    break;
+                case MP_GEN_CAP: {
+                    int n_cap = gen_captures(e, moves);
+                    int n_good = 0;
+                    for (int ci = 0; ci < n_cap; ci++) {
+                        Move m = moves[ci];
+                        if (m == tt_move) continue;
+                        int see_v  = see_exact(e, m);
+                        int mvvlva = mvv_lva_score(e, m);
+                        uint8_t vpt = move_is_ep(m) ? PT_PAWN
+                                    : (e->board[move_to(m)] != NO_PIECE ? pc_type(e->board[move_to(m)]) : PT_PAWN);
+                        int ch = e->cap_hist[e->board[move_from(m)]][move_to(m)][vpt];
+                        if (see_v >= 0) {
+                            moves[n_good]  = m;
+                            scores[n_good] = 1000000 + mvvlva + ch;
+                            n_good++;
+                        } else {
+                            int bidx = MAX_MOVES - 1 - mp_bad;
+                            moves[bidx]  = m;
+                            scores[bidx] = -200000 + mvvlva + ch;
+                            mp_bad++;
+                        }
+                    }
+                    mp_idx   = 0;
+                    mp_count = n_good;
+                    mp_stage = MP_GOOD_CAP;
+                    break;
+                }
+                case MP_GOOD_CAP:
+                    if (mp_idx < mp_count) {
+                        mv = pick_best_move(moves, scores, mp_idx, mp_count);
+                        m_order_score = scores[mp_idx++];
+                    } else {
+                        mp_stage = MP_KILLER1;
+                    }
+                    break;
+                case MP_KILLER1:
+                    mp_stage = MP_KILLER2;
+                    if (k1 != MOVE_NONE && k1 != tt_move && !move_is_tactical(k1) &&
+                        is_move_pseudo_legal(e, k1)) {
+                        skip_k1 = k1;
+                        mv = k1;
+                        m_order_score = 900000;
+                    }
+                    break;
+                case MP_KILLER2:
+                    mp_stage = MP_COUNTERMOVE;
+                    if (k2 != MOVE_NONE && k2 != tt_move && k2 != k1 && !move_is_tactical(k2) &&
+                        is_move_pseudo_legal(e, k2)) {
+                        skip_k2 = k2;
+                        mv = k2;
+                        m_order_score = 890000;
+                    }
+                    break;
+                case MP_COUNTERMOVE:
+                    mp_stage = MP_GEN_QUIET;
+                    if (cm_move != MOVE_NONE && cm_move != tt_move && cm_move != k1 && cm_move != k2 &&
+                        !move_is_tactical(cm_move) && is_move_pseudo_legal(e, cm_move)) {
+                        skip_cm = cm_move;
+                        mv = cm_move;
+                        m_order_score = 880000;
+                    }
+                    break;
+                case MP_GEN_QUIET: {
+                    int n_q = gen_quiets(e, moves);
+                    int kept = 0;
+                    for (int qi = 0; qi < n_q; qi++) {
+                        Move m = moves[qi];
+                        if (m == tt_move || m == skip_k1 || m == skip_k2 || m == skip_cm) continue;
+                        int mf = move_from(m), mt = move_to(m);
+                        int h = e->butterfly[e->stm][mf][mt];
+                        if (prev_pc != NO_PIECE)  h += e->cont_hist[prev_pc][prev_to][mt];
+                        if (prev2_pc != NO_PIECE) h += e->follow_hist[prev2_pc][prev2_to][mt] / 2;
+                        moves[kept]  = m;
+                        scores[kept] = h;
+                        kept++;
+                    }
+                    mp_idx   = 0;
+                    mp_count = kept;
+                    mp_stage = MP_QUIETS;
+                    break;
+                }
+                case MP_QUIETS:
+                    if (mp_idx < mp_count) {
+                        mv = pick_best_move(moves, scores, mp_idx, mp_count);
+                        m_order_score = scores[mp_idx++];
+                    } else {
+                        mp_idx   = MAX_MOVES - mp_bad;
+                        mp_count = MAX_MOVES;
+                        mp_stage = MP_BAD_CAP;
+                    }
+                    break;
+                case MP_BAD_CAP:
+                    if (mp_idx < mp_count) {
+                        mv = pick_best_move(moves, scores, mp_idx, mp_count);
+                        m_order_score = scores[mp_idx++];
+                    } else {
+                        mp_stage = MP_DONE;
+                    }
+                    break;
+                default:
+                    mp_stage = MP_DONE;
+                    break;
+            }
+        }
+        if (mv == MOVE_NONE) break;
 
         if (is_excluded && mv == excluded) continue;
         if (!in_check && !is_move_legal(e, mv, pinned)) continue;

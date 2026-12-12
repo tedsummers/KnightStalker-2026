@@ -212,6 +212,8 @@ static void eval_pawns_bb(Engine *e, int *out_mg, int *out_eg, Bitboard passed_b
     Bitboard b = wp;
     while (b) {
         int sq = bb_pop_lsb(&b);
+        mg += MAT_MG[PT_PAWN] + MG_PST[PT_PAWN][sq];
+        eg += MAT_EG[PT_PAWN] + EG_PST[PT_PAWN][sq];
         int r = sq >> 3, f = sq & 7;
         Bitboard sbb = sq_bb(sq);
         Bitboard ranks_le = (UINT64_C(1) << ((r + 1) * 8)) - 1;
@@ -264,6 +266,9 @@ static void eval_pawns_bb(Engine *e, int *out_mg, int *out_eg, Bitboard passed_b
     b = bp;
     while (b) {
         int sq = bb_pop_lsb(&b);
+        int psq = sq ^ 56;
+        mg -= MAT_MG[PT_PAWN] + MG_PST[PT_PAWN][psq];
+        eg -= MAT_EG[PT_PAWN] + EG_PST[PT_PAWN][psq];
         int r = sq >> 3, f = sq & 7;
         int rel_r = 7 - r;
         Bitboard sbb = sq_bb(sq);
@@ -359,24 +364,11 @@ int16_t eval_position(Engine *e) {
     int king_att_cnt[2] = { 0, 0 };
     int king_att_wgt[2] = { 0, 0 };
 
-    /* 2. Cached Bitboard Pawn Structure */
+    /* 2. Cached Bitboard Pawn Structure + Pawn Material & PSTs */
     Bitboard passed_bb[2] = { 0, 0 };
     eval_pawns_bb(e, &mg, &eg, passed_bb);
-
-    /* Pawn material & PSTs (softened MG pawn weight in SpeculativeMode) */
-    int pawn_mat_mg = KS_UNLIKELY(spec) ? (MAT_MG[PT_PAWN] - 18) : MAT_MG[PT_PAWN];
-    Bitboard b = wp;
-    while (b) {
-        int sq = bb_pop_lsb(&b);
-        mg += pawn_mat_mg + MG_PST[PT_PAWN][sq];
-        eg += MAT_EG[PT_PAWN] + EG_PST[PT_PAWN][sq];
-    }
-    b = bp;
-    while (b) {
-        int sq = bb_pop_lsb(&b);
-        int psq = sq ^ 56;
-        mg -= pawn_mat_mg + MG_PST[PT_PAWN][psq];
-        eg -= MAT_EG[PT_PAWN] + EG_PST[PT_PAWN][psq];
+    if (KS_UNLIKELY(spec)) {
+        mg -= 18 * (bb_popcount(wp) - bb_popcount(bp));
     }
 
     /* King PSTs */
@@ -395,7 +387,7 @@ int16_t eval_position(Engine *e) {
         Bitboard opp_kz   = king_zone[opp];
 
         /* Knights */
-        b = e->bb[c][PT_KNIGHT];
+        Bitboard b = e->bb[c][PT_KNIGHT];
         while (b) {
             int sq  = bb_pop_lsb(&b);
             int psq = (c == WHITE) ? sq : (sq ^ 56);

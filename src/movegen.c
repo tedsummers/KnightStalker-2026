@@ -276,3 +276,96 @@ int gen_legal_moves(const Engine *e, Move *out) {
     }
     return legal_n;
 }
+
+/* Fast pseudo-legal validation for TT / killer / countermove staged picking (non-check nodes) */
+bool is_move_pseudo_legal(const Engine *e, Move mv) {
+    if (mv == MOVE_NONE) return false;
+
+    int from      = move_from(mv);
+    int to        = move_to(mv);
+    uint8_t flags = move_flags(mv);
+    uint8_t us    = e->stm;
+    uint8_t opp   = us ^ 1u;
+
+    uint8_t pc = e->board[from];
+    if (pc == NO_PIECE || pc_color(pc) != us) return false;
+
+    uint8_t pt  = pc_type(pc);
+    uint8_t cap = e->board[to];
+    if (cap != NO_PIECE && pc_color(cap) == us) return false;
+
+    if (flags == MF_EP) {
+        if (pt != PT_PAWN || to != e->ep_sq || cap != NO_PIECE) return false;
+        if ((PAWN_ATT[us][from] & sq_bb(to)) == 0) return false;
+        int cap_sq = (us == WHITE) ? (to - 8) : (to + 8);
+        return e->board[cap_sq] == make_piece(opp, PT_PAWN);
+    }
+
+    if (flags == MF_CASTLE_K || flags == MF_CASTLE_Q) {
+        if (pt != PT_KING || cap != NO_PIECE) return false;
+        Bitboard occ = e->occ_all;
+        if (us == WHITE) {
+            if (from != SQ_E1) return false;
+            if (flags == MF_CASTLE_K) {
+                return to == SQ_G1 && (e->castling & CR_WK) &&
+                       (occ & (sq_bb(SQ_F1) | sq_bb(SQ_G1))) == 0 &&
+                       !is_square_attacked(e, SQ_E1, BLACK) &&
+                       !is_square_attacked(e, SQ_F1, BLACK) &&
+                       !is_square_attacked(e, SQ_G1, BLACK);
+            }
+            return to == SQ_C1 && (e->castling & CR_WQ) &&
+                   (occ & (sq_bb(SQ_B1) | sq_bb(SQ_C1) | sq_bb(SQ_D1))) == 0 &&
+                   !is_square_attacked(e, SQ_E1, BLACK) &&
+                   !is_square_attacked(e, SQ_D1, BLACK) &&
+                   !is_square_attacked(e, SQ_C1, BLACK);
+        } else {
+            if (from != SQ_E8) return false;
+            if (flags == MF_CASTLE_K) {
+                return to == SQ_G8 && (e->castling & CR_BK) &&
+                       (occ & (sq_bb(SQ_F8) | sq_bb(SQ_G8))) == 0 &&
+                       !is_square_attacked(e, SQ_E8, WHITE) &&
+                       !is_square_attacked(e, SQ_F8, WHITE) &&
+                       !is_square_attacked(e, SQ_G8, WHITE);
+            }
+            return to == SQ_C8 && (e->castling & CR_BQ) &&
+                   (occ & (sq_bb(SQ_B8) | sq_bb(SQ_C8) | sq_bb(SQ_D8))) == 0 &&
+                   !is_square_attacked(e, SQ_E8, WHITE) &&
+                   !is_square_attacked(e, SQ_D8, WHITE) &&
+                   !is_square_attacked(e, SQ_C8, WHITE);
+        }
+    }
+
+    bool is_cap   = ((flags & 4u) != 0);
+    bool is_promo = ((flags & 8u) != 0);
+    if (is_cap != (cap != NO_PIECE)) return false;
+
+    if (pt == PT_PAWN) {
+        int to_r = sq_rank(to);
+        bool on_promo_rank = (us == WHITE) ? (to_r == 7) : (to_r == 0);
+        if (is_promo != on_promo_rank) return false;
+
+        if (flags == MF_DOUBLE_PUSH) {
+            if (is_cap || is_promo) return false;
+            if (us == WHITE) {
+                return sq_rank(from) == 1 && to == from + 16 && e->board[from + 8] == NO_PIECE;
+            }
+            return sq_rank(from) == 6 && to == from - 16 && e->board[from - 8] == NO_PIECE;
+        }
+        if (is_cap) {
+            return (PAWN_ATT[us][from] & sq_bb(to)) != 0;
+        }
+        return to == (us == WHITE ? from + 8 : from - 8);
+    }
+
+    if (is_promo || flags == MF_DOUBLE_PUSH) return false;
+
+    Bitboard to_b = sq_bb(to);
+    switch (pt) {
+        case PT_KNIGHT: return (KNIGHT_ATT[from] & to_b) != 0;
+        case PT_BISHOP: return (bishop_attacks(from, e->occ_all) & to_b) != 0;
+        case PT_ROOK:   return (rook_attacks(from, e->occ_all) & to_b) != 0;
+        case PT_QUEEN:  return (queen_attacks(from, e->occ_all) & to_b) != 0;
+        case PT_KING:   return (KING_ATT[from] & to_b) != 0;
+        default:        return false;
+    }
+}

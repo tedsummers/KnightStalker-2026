@@ -8,9 +8,9 @@ A fast, standalone **pure 64-square magic-bitboard ISO C23 UCI chess engine** fo
 
 ---
 
-## Downloads (`v2026.4`)
+## Downloads (`v2026.5`)
 
-Pre-built binaries are available on the [Releases](https://github.com/tedsummers/KnightStalker-2026/releases/tag/v2026.4) page:
+Pre-built binaries are available on the [Releases](https://github.com/tedsummers/KnightStalker-2026/releases/tag/v2026.5) page:
 
 | Platform | Asset | Architecture | Max Hash | Notes |
 | :--- | :--- | :--- | :--- | :--- |
@@ -33,7 +33,7 @@ Pre-built binaries are available on the [Releases](https://github.com/tedsummers
   - 64-byte aligned buckets using Hyatt lockless XOR (`_Atomic uint64_t`), mate-ply normalization, `hashfull` reporting, and **up to 8192 MB Hash** on 64-bit (`1024 MB` on 32-bit) with instant demand-zeroed allocation (`VirtualAlloc` on Windows, `calloc` on POSIX) and graceful RAM step-down.
 - **Lazy SMP Multi-Threading & Modern Search** (`src/search.c`):
   - `1–64` threads with depth staggering and shared lockless TT.
-  - 128-ply search & full triangular PV, Interior PVS, `128×64` `cutnode`-aware logarithmic LMR with post-LMR deeper/shallower re-search, **Multi-Table Eval Correction History** (pawn-hash + incremental White/Black non-pawn piece hash + 1-ply continuation correction), **Singular & Double Extensions + Multi-Cut** (`ply < 2 * root_depth`), passed-pawn 7th-rank push extensions, **ProbCut**, uncapped **Adaptive Null-Move Pruning** with endgame zugzwang verification (`depth >= 12`), TT-refined Reverse Futility Pruning, Razoring, IIR, check-safe LMP / Futility / SEE / History Leaf Pruning, gradual aspiration windows, and staged move ordering (`TT -> MVV-LVA/SEE/CapHist -> 2 Killers -> Countermove -> Butterfly + 1-ply ContHist + 2-ply Follow-up History w/ Malus`).
+  - 128-ply search & full triangular PV, Interior PVS, `128×64` `cutnode`-aware logarithmic LMR with post-LMR deeper/shallower re-search, **Multi-Table Eval Correction History** (pawn-hash + incremental White/Black non-pawn piece hash + 1-ply continuation correction), **Singular & Double Extensions + Multi-Cut** (`ply < 2 * root_depth`), passed-pawn 7th-rank push extensions, **ProbCut**, uncapped **Adaptive Null-Move Pruning** with endgame zugzwang verification (`depth >= 12`), TT-refined Reverse Futility Pruning, Razoring, IIR, check-safe LMP / Futility / SEE / History Leaf Pruning, gradual aspiration windows, and **Staged Move Generation** (`TT -> Good Captures -> 2 Killers -> Countermove -> Quiets -> Bad Captures`, skipping quiet movegen & history scoring on ~85% of cut-nodes).
   - Full FIDE draw rules (O(1) Zobrist repetition, 50-move rule, insufficient material), underpromotions, exact forced-mate solver (`go mate N`), node-fraction game-clock time management, `Move Overhead`, `Ponder`/`ponderhit`, and safe handling of zero/negative clocks.
 - **Bitboard Tapered Evaluation & Endgame Knowledge** (`src/eval.c`, `src/endgame.c`, `src/syzygy.c`, `src/felicity_bridge.cpp`):
   - 24-point MG/EG PeSTO PSTs, 4096-entry per-thread Pawn Hash Table (passed, candidate passed, connected passed, doubled, isolated/half-open isolated, backward, and rank-scaled connected/phalanx pawns).
@@ -97,7 +97,7 @@ Pre-built binaries are available on the [Releases](https://github.com/tedsummers
   - Startpos d=5 (64-bit / 32-bit): `4,865,609` in **17 ms (286 Mnps)** / **32 ms (152 Mnps)**
   - Startpos d=6 (64-bit): `119,060,324` in **365 ms (326 Mnps)**
 - **Search Speed & Determinism (`--bench 13 1`)**:
-  - Exact `570,160` nodes on both 64-bit (**175 ms, 3.26 Mnps**) and 32-bit (**247 ms, 2.31 Mnps**)
+  - Exact `449,851` nodes on both 64-bit (**131 ms, 3.43 Mnps**) and 32-bit (**180 ms, 2.50 Mnps**)
 - **Lazy SMP Scaling (QGD middlegame, `movetime 1500ms`, `Hash=64`)**:
   - `1T`: depth 19 / `3.02 Mnps`
   - `2T`: `6.20 Mnps` (`2.05×`)
@@ -105,7 +105,7 @@ Pre-built binaries are available on the [Releases](https://github.com/tedsummers
   - `8T`: depth 20 / `19.47 Mnps` (`6.45×`)
   - `16T`: depth 20 / **`29.40 Mnps`** (`42.6M` nodes in `1.45s`)
 - **Calibrated Playing Strength (`fastchess` gauntlets & A/B matches, `tc=8+0.08`, `Hash=64`, `OwnBook=false`)**:
-  - **~2800–2850 CCRL Blitz (1T)** (~2980–3080 multi-threaded + Syzygy; `+59.6 Elo` over `v2026.3` at `99.84%` LOS and **`+196 Elo` cumulative over `v2026.0`** across 500 head-to-head games).
+  - **~2850–2900 CCRL Blitz (1T)** (~3030–3130 multi-threaded + Syzygy; `+49.0 Elo` over `v2026.4` at `99.18%` LOS and **`+245 Elo` cumulative over `v2026.0`** across 600 head-to-head games).
 
 ---
 
