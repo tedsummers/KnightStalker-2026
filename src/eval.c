@@ -746,7 +746,7 @@ int16_t eval_position(Engine *e) {
     if (e->halfmove_clock >= 20 && e->halfmove_clock < 100) {
         score = (score * (120 - e->halfmove_clock)) / 100;
     }
-    int tempo_mg = (KS_UNLIKELY(spec) && ph >= 12) ? 22 : SCALAR_MG[ES_TEMPO];
+    int tempo_mg = (KS_UNLIKELY(spec) && ph >= 12) ? (SCALAR_MG[ES_TEMPO] + 10) : SCALAR_MG[ES_TEMPO];
     int tempo_eg = SCALAR_EG[ES_TEMPO];
     int tempo = (tempo_mg * ph + tempo_eg * (24 - ph)) / 24;
     score += (e->stm == WHITE) ? tempo : -tempo;

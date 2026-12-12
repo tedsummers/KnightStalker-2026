@@ -107,6 +107,7 @@ Pre-built binaries are available on the [Releases](https://github.com/tedsummers
   - `16T`: depth 20 / **`29.40 Mnps`** (`42.6M` nodes in `1.45s`)
 - **Calibrated Playing Strength (`fastchess` gauntlets & A/B matches, `tc=8+0.08`, `Hash=64`, `OwnBook=false`)**:
   - **~2970–2990 CCRL Blitz (1T)** (~3150–3250 multi-threaded + Syzygy; `+119.1 Elo` over `v2026.5` at `100.00%` LOS, **51.0% vs Stockfish `UCI_Elo=2950`**, and **`+364 Elo` cumulative over `v2026.0`** across 700 head-to-head games).
+  - **`GambitMode` + `SpeculativeMode` combined**: **~2965–2985 CCRL Blitz (1T)** (`49.5/100`, `-3.5 ± 38.1 Elo` vs default `v2026.6`).
 
 ---
 
