@@ -40,7 +40,7 @@ FE_LZMAFLAGS := -std=c11 -O3 -D_7ZIP_ST -w
 LDFLAGS      := -pthread -lm
 
 SRCS    := src/bitboard.c src/tables.c src/tt.c src/endgame.c src/syzygy.c src/board.c src/eval.c src/movegen.c src/search.c src/book.c src/uci.c
-HDRS    := src/knightstalker.h src/compat.h src/bitboard.h src/tables.h src/tt.h src/endgame.h src/syzygy.h src/felicity.h src/fathom/tbprobe.h src/fathom/tbconfig.h
+HDRS    := src/knightstalker.h src/compat.h src/bitboard.h src/tables.h src/tt.h src/endgame.h src/eval_params.h src/syzygy.h src/felicity.h src/fathom/tbprobe.h src/fathom/tbconfig.h
 TB_SRC  := src/fathom/tbprobe.c
 TB_DEPS := src/fathom/tbprobe.c src/fathom/tbchess.c src/fathom/tbprobe.h src/fathom/tbconfig.h src/fathom/stdendian.h
 
