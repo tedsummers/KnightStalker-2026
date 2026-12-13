@@ -529,9 +529,10 @@ static void handle_go(Engine *e, char *line) {
                     if (base < 5) base = 5;
                     e->soft_limit_ms = (base * 65) / 100;
                     if (e->soft_limit_ms < 1) e->soft_limit_ms = 1;
-                    e->hard_limit_ms = base * 3;
-                    if (e->hard_limit_ms > (safe_time * 4) / 5) {
-                        e->hard_limit_ms = (safe_time * 4) / 5;
+                    e->hard_limit_ms = (base * 22) / 10;
+                    int64_t max_hard = (mtg > 1) ? ((safe_time * 3) / 5) : ((safe_time * 4) / 5);
+                    if (e->hard_limit_ms > max_hard) {
+                        e->hard_limit_ms = max_hard;
                     }
                     if (e->hard_limit_ms < 1) e->hard_limit_ms = 1;
                     if (e->soft_limit_ms > e->hard_limit_ms) {

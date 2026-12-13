@@ -1139,6 +1139,7 @@ Move search_best_move(Engine *e) {
     int max_d = (e->max_depth > 0 && e->max_depth < MAX_PLY - 4) ? e->max_depth : (MAX_PLY - 4);
     int16_t prev_score = 0;
     int stable_best_cnt = 0;
+    int64_t prev_elapsed = 0;
 
     for (int depth = 1; depth <= max_d; depth++) {
         e->cur_depth = depth;
@@ -1195,11 +1196,17 @@ Move search_best_move(Engine *e) {
             if (score >= SCORE_MATE_IN_MAX) break;
 
             int64_t elapsed = now_ms() - e->time_start_ms;
+            int64_t iter_ms = elapsed - prev_elapsed;
+            if (iter_ms < 0) iter_ms = 0;
+            prev_elapsed = elapsed;
             int64_t soft = e->soft_limit_ms;
 
             if (e->fixed_movetime) {
                 if (elapsed >= (soft * 75) / 100) break;
             } else {
+                bool decided = (score >= 1500 || score <= -1500);
+                bool tb_decided = (score >= TB_SCORE_WIN - 100 || score <= TB_SCORE_LOSS + 100);
+
                 if (depth >= 6 && e->nodes > 0) {
                     uint64_t bm_nodes = 0;
                     for (int r = 0; r < e->root_move_count; r++) {
@@ -1211,13 +1218,23 @@ Move search_best_move(Engine *e) {
                     double frac = (double)bm_nodes / (double)e->nodes;
                     double scale = 1.0;
                     if (frac > 0.80 && stable_best_cnt >= 3) scale = 0.65;
-                    else if (frac < 0.45)                    scale = 1.35;
-                    if (score + 30 < prev_score)             scale *= 1.35;
+                    else if (frac < 0.45 && !decided)        scale = 1.35;
+                    if (!decided && score + 30 < prev_score) scale *= 1.35;
                     else if (stable_best_cnt >= 5)           scale *= 0.85;
+                    if (tb_decided && depth >= 12 && stable_best_cnt >= 3) {
+                        scale *= 0.30;
+                    } else if (decided && stable_best_cnt >= 3) {
+                        scale *= 0.45;
+                    }
                     soft = (int64_t)((double)soft * scale);
                     if (soft > e->hard_limit_ms) soft = e->hard_limit_ms;
                 }
                 if (elapsed >= soft) break;
+                /* Avoid starting a new iteration likely to abort halfway past hard_limit_ms */
+                if (depth >= 8 && stable_best_cnt >= 2 && (decided || score + 25 >= prev_score) &&
+                    elapsed + iter_ms > (soft * 13) / 10) {
+                    break;
+                }
             }
         }
         prev_score = score;
