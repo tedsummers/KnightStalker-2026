@@ -487,6 +487,13 @@ int16_t eval_position(Engine *e) {
 
     mg += KS_UNLIKELY(spec) ? ((mob_mg_acc * 135) / 100) : mob_mg_acc;
 
+    Bitboard att_all[2] = {
+        att_by[WHITE][PT_PAWN] | att_by[WHITE][PT_KNIGHT] | att_by[WHITE][PT_BISHOP] |
+        att_by[WHITE][PT_ROOK] | att_by[WHITE][PT_QUEEN]  | att_by[WHITE][PT_KING],
+        att_by[BLACK][PT_PAWN] | att_by[BLACK][PT_KNIGHT] | att_by[BLACK][PT_BISHOP] |
+        att_by[BLACK][PT_ROOK] | att_by[BLACK][PT_QUEEN]  | att_by[BLACK][PT_KING]
+    };
+
     /* 3b. Dynamic Passed-Pawn Evaluation (only runs when passed pawns exist!) */
     if (passed_bb[WHITE] | passed_bb[BLACK]) {
         for (uint8_t c = 0; c < 2; c++) {
@@ -540,10 +547,9 @@ int16_t eval_position(Engine *e) {
                     TR_EG(TP_SCALAR + ES_PASS_KPROX_OWN, sign * own_w);
 
                     if (blockaded) {
-                        mg -= sign * (PASSED_MG[rel_r] / 2);
-                        eg -= sign * (PASSED_EG[rel_r] / 2);
-                        TR_FIX_MG(-sign * (PASSED_MG[rel_r] / 2));
-                        TR_FIX_EG(-sign * (PASSED_EG[rel_r] / 2));
+                        mg += sign * rw * SCALAR_MG[ES_PASS_BLOCKADED];
+                        eg += sign * rw * SCALAR_EG[ES_PASS_BLOCKADED];
+                        TR_BOTH(TP_SCALAR + ES_PASS_BLOCKADED, sign * rw);
                     } else if ((occ & stop_bb) == 0 && (opp_pa & stop_bb) == 0) {
                         mg += sign * rw * SCALAR_MG[ES_PASS_FREE];
                         eg += sign * rw * SCALAR_EG[ES_PASS_FREE];
@@ -552,6 +558,22 @@ int16_t eval_position(Engine *e) {
                             eg += sign * rw * SCALAR_EG[ES_PASS_CLEAR];
                             TR_EG(TP_SCALAR + ES_PASS_CLEAR, sign * rw);
                         }
+                        if ((front_span & att_all[opp]) == 0) {
+                            mg += sign * rw * SCALAR_MG[ES_PASS_SAFE_PATH];
+                            eg += sign * rw * SCALAR_EG[ES_PASS_SAFE_PATH];
+                            TR_BOTH(TP_SCALAR + ES_PASS_SAFE_PATH, sign * rw);
+                        }
+                    }
+
+                    if (att_all[c] & stop_bb) {
+                        mg += sign * rw * SCALAR_MG[ES_PASS_STOP_DEF];
+                        eg += sign * rw * SCALAR_EG[ES_PASS_STOP_DEF];
+                        TR_BOTH(TP_SCALAR + ES_PASS_STOP_DEF, sign * rw);
+                    }
+                    if (att_all[opp] & stop_bb) {
+                        mg += sign * rw * SCALAR_MG[ES_PASS_STOP_ATT];
+                        eg += sign * rw * SCALAR_EG[ES_PASS_STOP_ATT];
+                        TR_BOTH(TP_SCALAR + ES_PASS_STOP_ATT, sign * rw);
                     }
                 }
 
@@ -571,13 +593,6 @@ int16_t eval_position(Engine *e) {
     }
 
     /* 3c. Threats & Safe King-Ring Checks */
-    Bitboard att_all[2] = {
-        att_by[WHITE][PT_PAWN] | att_by[WHITE][PT_KNIGHT] | att_by[WHITE][PT_BISHOP] |
-        att_by[WHITE][PT_ROOK] | att_by[WHITE][PT_QUEEN]  | att_by[WHITE][PT_KING],
-        att_by[BLACK][PT_PAWN] | att_by[BLACK][PT_KNIGHT] | att_by[BLACK][PT_BISHOP] |
-        att_by[BLACK][PT_ROOK] | att_by[BLACK][PT_QUEEN]  | att_by[BLACK][PT_KING]
-    };
-
     for (uint8_t c = 0; c < 2; c++) {
         uint8_t opp = c ^ 1u;
         int sign = (c == WHITE) ? 1 : -1;
