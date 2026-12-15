@@ -216,6 +216,16 @@ static inline void update_eval_corr(Engine *e, int ply, int depth, int diff) {
     }
 }
 
+static inline bool see_ge_zero(const Engine *e, Move mv) {
+    if (!move_is_promo(mv)) {
+        uint8_t vpt = move_is_ep(mv) ? PT_PAWN
+                    : (e->board[move_to(mv)] != NO_PIECE ? pc_type(e->board[move_to(mv)]) : PT_NONE);
+        uint8_t apt = pc_type(e->board[move_from(mv)]);
+        if (SEE_PIECE_VAL[vpt] >= SEE_PIECE_VAL[apt]) return true;
+    }
+    return see_exact(e, mv) >= 0;
+}
+
 static inline int mvv_lva_score(const Engine *e, Move m) {
     uint8_t vpt = move_is_ep(m) ? PT_PAWN
                 : (e->board[move_to(m)] != NO_PIECE ? pc_type(e->board[move_to(m)]) : PT_NONE);
@@ -310,7 +320,7 @@ static int16_t qsearch(Engine *e, int ply, int16_t alpha, int16_t beta, bool in_
             int delta = SEE_PIECE_VAL[vpt] + (move_is_promo(mv) ? 800 : 0) + 180;
             if (stand_pat + delta < alpha && e->phase > 2) continue;
 
-            if (mv != tt_move && see_exact(e, mv) < 0) continue;
+            if (mv != tt_move && !see_ge_zero(e, mv)) continue;
         }
 
         legal_moves++;
@@ -581,12 +591,12 @@ static int16_t negamax(Engine *e, int ply, int depth, int16_t alpha, int16_t bet
             if (tt_move != MOVE_NONE && m == tt_move) {
                 scores[i] = 2000000;
             } else if (move_is_tactical(m)) {
-                int see_v  = see_exact(e, m);
+                bool good_see = see_ge_zero(e, m);
                 int mvvlva = mvv_lva_score(e, m);
                 uint8_t vpt = move_is_ep(m) ? PT_PAWN
                             : (e->board[move_to(m)] != NO_PIECE ? pc_type(e->board[move_to(m)]) : PT_PAWN);
                 int ch = e->cap_hist[e->board[move_from(m)]][move_to(m)][vpt];
-                scores[i] = (see_v >= 0 ? 1000000 : -200000) + mvvlva + ch;
+                scores[i] = (good_see ? 1000000 : -200000) + mvvlva + ch;
             } else if (m == k1) {
                 scores[i] = 900000;
             } else if (m == k2) {
@@ -642,12 +652,12 @@ static int16_t negamax(Engine *e, int ply, int depth, int16_t alpha, int16_t bet
                     for (int ci = 0; ci < n_cap; ci++) {
                         Move m = moves[ci];
                         if (m == tt_move) continue;
-                        int see_v  = see_exact(e, m);
+                        bool good_see = see_ge_zero(e, m);
                         int mvvlva = mvv_lva_score(e, m);
                         uint8_t vpt = move_is_ep(m) ? PT_PAWN
                                     : (e->board[move_to(m)] != NO_PIECE ? pc_type(e->board[move_to(m)]) : PT_PAWN);
                         int ch = e->cap_hist[e->board[move_from(m)]][move_to(m)][vpt];
-                        if (see_v >= 0) {
+                        if (good_see) {
                             moves[n_good]  = m;
                             scores[n_good] = 1000000 + mvvlva + ch;
                             n_good++;
@@ -749,14 +759,9 @@ static int16_t negamax(Engine *e, int ply, int depth, int16_t alpha, int16_t bet
         bool is_killer = (!tactical && (mv == k1 || mv == k2));
         bool gchk      = gives_check(e, mv);
 
-        /* True quiet history score (separate from killer/countermove ordering priority) */
+        /* Lazy quiet history score (live values, only computed when needed for pruning or LMR!) */
         int quiet_hist = 0;
-        if (!tactical) {
-            int mf = move_from(mv), mt = move_to(mv);
-            quiet_hist = e->butterfly[e->stm][mf][mt];
-            if (prev_pc != NO_PIECE)  quiet_hist += e->cont_hist[prev_pc][prev_to][mt];
-            if (prev2_pc != NO_PIECE) quiet_hist += e->follow_hist[prev2_pc][prev2_to][mt] / 2;
-        }
+        bool have_quiet_hist = false;
 
         /* Pre-make shallow pruning (NEVER prune checking moves!) */
         if (!root_node && !in_check && !gchk && legal_moves > 0 && best_score > -SCORE_MATE_IN_MAX) {
@@ -767,8 +772,15 @@ static int16_t negamax(Engine *e, int ply, int depth, int16_t alpha, int16_t bet
                 if (!pv_node && depth <= 4 && !is_killer && eval + 120 * depth <= alpha) {
                     continue;
                 }
-                if (!pv_node && depth <= 3 && !is_killer && quiet_hist < -2500 * depth) {
-                    continue;
+                if (!pv_node && depth <= 3 && !is_killer) {
+                    int mf = move_from(mv), mt = move_to(mv);
+                    quiet_hist = e->butterfly[e->stm][mf][mt];
+                    if (prev_pc != NO_PIECE)  quiet_hist += e->cont_hist[prev_pc][prev_to][mt];
+                    if (prev2_pc != NO_PIECE) quiet_hist += e->follow_hist[prev2_pc][prev2_to][mt] / 2;
+                    have_quiet_hist = true;
+                    if (quiet_hist < -2500 * depth) {
+                        continue;
+                    }
                 }
                 if (depth <= 5 && !is_killer && see_exact(e, mv) < -25 * depth * depth) {
                     continue;
@@ -837,7 +849,16 @@ static int16_t negamax(Engine *e, int ply, int depth, int16_t alpha, int16_t bet
                 if (!improving) red++;
                 if (tt_capture && !tactical) red++;
                 if (is_killer || gchk) red--;
-                if (!tactical) red -= quiet_hist / 5500;
+                if (!tactical) {
+                    if (!have_quiet_hist) {
+                        int mf = move_from(mv), mt = move_to(mv);
+                        quiet_hist = e->butterfly[e->stm ^ 1u][mf][mt];
+                        if (prev_pc != NO_PIECE)  quiet_hist += e->cont_hist[prev_pc][prev_to][mt];
+                        if (prev2_pc != NO_PIECE) quiet_hist += e->follow_hist[prev2_pc][prev2_to][mt] / 2;
+                        have_quiet_hist = true;
+                    }
+                    red -= quiet_hist / 5500;
+                }
                 if (red < 0) red = 0;
                 if (red >= new_depth) red = new_depth - 1;
             }
