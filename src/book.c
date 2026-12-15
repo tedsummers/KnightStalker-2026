@@ -126,12 +126,14 @@ bool book_probe(Engine *e, Move *out_move) {
 done:
     uint32_t rng = (uint32_t)now_ms() ^ (uint32_t)(e->game_ply * 2654435761u) ^ (uint32_t)e->hash;
 
-    /* Gambit Mode: steer into curated White/Black gambit lines (even beyond FRITZ.FBK) */
+    /* Gambit Mode: weighted selection across curated White/Black gambit lines */
     if (e->opt_gambit_mode) {
         Move g_cands[MAX_MOVES];
+        uint32_t g_weights[MAX_MOVES];
         int g_cnt = 0;
+        uint32_t total_w = 0;
 
-        /* 1. Match explicit curated gambit lines for our side to move */
+        /* 1. Match explicit curated gambit lines for our side to move (weighted by strength) */
         for (size_t gi = 0; gi < sizeof(GAMBIT_LINES) / sizeof(GAMBIT_LINES[0]); gi++) {
             const GambitLine *gl = &GAMBIT_LINES[gi];
             if (gl->side != e->stm || e->game_ply >= (int)gl->len) continue;
@@ -148,13 +150,35 @@ done:
             int nt = gl->to[e->game_ply];
             for (int k = 0; k < n_legal; k++) {
                 if (move_from(legal[k]) == nf && move_to(legal[k]) == nt) {
-                    add_unique_move(g_cands, &g_cnt, legal[k]);
+                    Move lm = legal[k];
+                    uint32_t w = gl->weight ? (uint32_t)gl->weight : 1u;
+                    int idx = -1;
+                    for (int j = 0; j < g_cnt; j++) {
+                        if (g_cands[j] == lm) { idx = j; break; }
+                    }
+                    if (idx >= 0) {
+                        g_weights[idx] += w;
+                    } else if (g_cnt < MAX_MOVES) {
+                        g_cands[g_cnt] = lm;
+                        g_weights[g_cnt] = w;
+                        g_cnt++;
+                    }
+                    total_w += w;
                     break;
                 }
             }
         }
-        if (g_cnt > 0) {
-            *out_move = g_cands[rng % (uint32_t)g_cnt];
+        if (g_cnt > 0 && total_w > 0) {
+            uint32_t pick = rng % total_w;
+            uint32_t acc = 0;
+            for (int j = 0; j < g_cnt; j++) {
+                acc += g_weights[j];
+                if (pick < acc) {
+                    *out_move = g_cands[j];
+                    return true;
+                }
+            }
+            *out_move = g_cands[0];
             return true;
         }
 
