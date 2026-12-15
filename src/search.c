@@ -194,8 +194,8 @@ static inline int16_t adjust_eval_corr(const Engine *e, int ply, int16_t raw_eva
         }
     }
     int v = (int)raw_eval + corr / 128;
-    if (v >= TB_SCORE_WIN - 100) v = TB_SCORE_WIN - 101;
-    else if (v <= TB_SCORE_LOSS + 100) v = TB_SCORE_LOSS + 101;
+    if (v >= TB_SCORE_WIN - MAX_PLY) v = TB_SCORE_WIN - MAX_PLY - 1;
+    else if (v <= TB_SCORE_LOSS + MAX_PLY) v = TB_SCORE_LOSS + MAX_PLY + 1;
     return (int16_t)v;
 }
 

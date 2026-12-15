@@ -37,14 +37,14 @@ static inline void unpack_tt_data(uint64_t d, TTProbeResult *out, uint8_t *out_a
 }
 
 static inline int16_t score_to_tt(int16_t score, int ply) {
-    if (score >= SCORE_MATE_IN_MAX)  return (int16_t)(score + ply);
-    if (score <= -SCORE_MATE_IN_MAX) return (int16_t)(score - ply);
+    if (score >= TB_SCORE_WIN - MAX_PLY)  return (int16_t)(score + ply);
+    if (score <= TB_SCORE_LOSS + MAX_PLY) return (int16_t)(score - ply);
     return score;
 }
 
 static inline int16_t score_from_tt(int16_t score, int ply) {
-    if (score >= SCORE_MATE_IN_MAX)  return (int16_t)(score - ply);
-    if (score <= -SCORE_MATE_IN_MAX) return (int16_t)(score + ply);
+    if (score >= TB_SCORE_WIN - MAX_PLY)  return (int16_t)(score - ply);
+    if (score <= TB_SCORE_LOSS + MAX_PLY) return (int16_t)(score + ply);
     return score;
 }
 
