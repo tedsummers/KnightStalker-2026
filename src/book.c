@@ -1,5 +1,6 @@
 #include "knightstalker.h"
 #include "tables.h"
+#include "gambit_book.h"
 
 /*
  * Native C23 implementation of FRITZ.FBK opening book tree lookup (Pure 64-Square Bitboard)
@@ -18,37 +19,7 @@
  *   - Optional GambitMode: steers into classic White & Black gambit lines stored in FRITZ.FBK
  */
 
-typedef struct {
-    uint8_t side;
-    uint8_t len;
-    uint8_t from[10];
-    uint8_t to[10];
-} GambitLine;
-
-/* Curated classic White & Black gambit lines (matched in GambitMode) */
-static const GambitLine GAMBIT_LINES[] = {
-    /* White Gambits (9) */
-    { WHITE, 3, { SQ_E2, SQ_E7, SQ_F2 }, { SQ_E4, SQ_E5, SQ_F4 } },                                      /* King's Gambit */
-    { WHITE, 3, { SQ_E2, SQ_E7, SQ_D2 }, { SQ_E4, SQ_E5, SQ_D4 } },                                      /* Center / Danish Gambit */
-    { WHITE, 5, { SQ_E2, SQ_E7, SQ_B1, SQ_G8, SQ_F2 }, { SQ_E4, SQ_E5, SQ_C3, SQ_F6, SQ_F4 } },         /* Vienna Gambit */
-    { WHITE, 7, { SQ_E2, SQ_E7, SQ_G1, SQ_B8, SQ_F1, SQ_F8, SQ_B2 }, { SQ_E4, SQ_E5, SQ_F3, SQ_C6, SQ_C4, SQ_C5, SQ_B4 } }, /* Evans Gambit */
-    { WHITE, 9, { SQ_E2, SQ_E7, SQ_G1, SQ_G8, SQ_F3, SQ_D7, SQ_E5, SQ_E8, SQ_D2 },
-                { SQ_E4, SQ_E5, SQ_F3, SQ_F6, SQ_E5, SQ_D6, SQ_F7, SQ_F7, SQ_D4 } },                     /* Cochrane Gambit */
-    { WHITE, 5, { SQ_E2, SQ_C7, SQ_D2, SQ_C5, SQ_C2 }, { SQ_E4, SQ_C5, SQ_D4, SQ_D4, SQ_C3 } },         /* Smith-Morra Gambit */
-    { WHITE, 3, { SQ_E2, SQ_C7, SQ_B2 }, { SQ_E4, SQ_C5, SQ_B4 } },                                      /* Sicilian Wing Gambit */
-    { WHITE, 3, { SQ_D2, SQ_D7, SQ_C2 }, { SQ_D4, SQ_D5, SQ_C4 } },                                      /* Queen's Gambit */
-    { WHITE, 3, { SQ_D2, SQ_D7, SQ_E2 }, { SQ_D4, SQ_D5, SQ_E4 } },                                      /* Blackmar-Diemer Gambit */
-
-    /* Black Gambits (7) */
-    { BLACK, 4, { SQ_D2, SQ_G8, SQ_C2, SQ_E7 }, { SQ_D4, SQ_F6, SQ_C4, SQ_E5 } },                        /* Budapest Gambit */
-    { BLACK, 6, { SQ_D2, SQ_G8, SQ_C2, SQ_C7, SQ_D4, SQ_B7 }, { SQ_D4, SQ_F6, SQ_C4, SQ_C5, SQ_D5, SQ_B5 } }, /* Benko Gambit */
-    { BLACK, 4, { SQ_D2, SQ_D7, SQ_C2, SQ_E7 }, { SQ_D4, SQ_D5, SQ_C4, SQ_E5 } },                        /* Albin Countergambit */
-    { BLACK, 4, { SQ_E2, SQ_E7, SQ_G1, SQ_F7 }, { SQ_E4, SQ_E5, SQ_F3, SQ_F5 } },                        /* Latvian Gambit */
-    { BLACK, 4, { SQ_E2, SQ_E7, SQ_G1, SQ_D7 }, { SQ_E4, SQ_E5, SQ_F3, SQ_D5 } },                        /* Elephant Gambit */
-    { BLACK, 6, { SQ_E2, SQ_E7, SQ_G1, SQ_B8, SQ_F1, SQ_F7 }, { SQ_E4, SQ_E5, SQ_F3, SQ_C6, SQ_B5, SQ_F5 } }, /* Schliemann / Jaenisch */
-    { BLACK, 8, { SQ_E2, SQ_E7, SQ_G1, SQ_G8, SQ_F3, SQ_B8, SQ_E5, SQ_D7 },
-                { SQ_E4, SQ_E5, SQ_F3, SQ_F6, SQ_E5, SQ_C6, SQ_C6, SQ_C6 } },                            /* Stafford Gambit */
-};
+/* GAMBIT_LINES[] is defined in src/gambit_book.h (55 White/Black gambit lines) */
 
 static void add_unique_move(Move *arr, int *cnt, Move mv) {
     if (*cnt >= MAX_MOVES) return;
