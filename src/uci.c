@@ -521,13 +521,13 @@ static void handle_go(Engine *e, char *line) {
                     e->soft_limit_ms = 1;
                     e->hard_limit_ms = 1;
                 } else {
-                    int mtg = (movestogo > 0) ? movestogo : 28;
+                    int mtg = (movestogo > 0) ? movestogo : 22;
                     int64_t base = (mtg == 1)
                         ? ((safe_time * 3) / 5)
                         : (safe_time / mtg + (my_inc * 3) / 4);
                     if (base > safe_time / 2 && mtg > 1) base = safe_time / 2;
                     if (base < 5) base = 5;
-                    e->soft_limit_ms = (base * 65) / 100;
+                    e->soft_limit_ms = (base * 78) / 100;
                     if (e->soft_limit_ms < 1) e->soft_limit_ms = 1;
                     e->hard_limit_ms = (base * 22) / 10;
                     int64_t max_hard = (mtg > 1) ? ((safe_time * 3) / 5) : ((safe_time * 4) / 5);
