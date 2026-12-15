@@ -8,9 +8,9 @@ A fast, standalone **pure 64-square magic-bitboard ISO C23 UCI chess engine** fo
 
 ---
 
-## Downloads (`v2026.6`)
+## Downloads (`v2026.7`)
 
-Pre-built binaries are available on the [Releases](https://github.com/tedsummers/KnightStalker-2026/releases/tag/v2026.6) page:
+Pre-built binaries are available on the [Releases](https://github.com/tedsummers/KnightStalker-2026/releases/tag/v2026.7) page:
 
 | Platform | Asset | Architecture | Max Hash | Notes |
 | :--- | :--- | :--- | :--- | :--- |
@@ -36,10 +36,10 @@ Pre-built binaries are available on the [Releases](https://github.com/tedsummers
   - 128-ply search & full triangular PV, Interior PVS, `128×64` `cutnode`-aware logarithmic LMR with post-LMR deeper/shallower re-search, **Multi-Table Eval Correction History** (pawn-hash + incremental White/Black non-pawn piece hash + 1-ply continuation correction), **Singular & Double Extensions + Multi-Cut** (`ply < 2 * root_depth`), passed-pawn 7th-rank push extensions, **ProbCut**, uncapped **Adaptive Null-Move Pruning** with endgame zugzwang verification (`depth >= 12`), TT-refined Reverse Futility Pruning, Razoring, IIR, check-safe LMP / Futility / SEE / History Leaf Pruning, gradual aspiration windows, and **Staged Move Generation** (`TT -> Good Captures -> 2 Killers -> Countermove -> Quiets -> Bad Captures`, skipping quiet movegen & history scoring on ~85% of cut-nodes).
   - Full FIDE draw rules (O(1) Zobrist repetition, 50-move rule, insufficient material), underpromotions, exact forced-mate solver (`go mate N`), node-fraction game-clock time management, `Move Overhead`, `Ponder`/`ponderhit`, and safe handling of zero/negative clocks.
 - **Texel-Tuned Bitboard Evaluation & Endgame Knowledge** (`src/eval.c`, `src/eval_params.h`, `src/endgame.c`, `src/syzygy.c`, `src/felicity_bridge.cpp`):
-  - **~1,048 jointly Texel-tuned MG/EG parameters** (trained via multi-threaded Adam in `tools/texel_tune.c` over 1.42M quiet labeled positions): 24-point tapered PSTs, material, piece mobility curves, 4096-entry per-thread Pawn Hash Table (passed, candidate passed, connected passed, doubled, isolated/half-open isolated, backward, and rank-scaled connected/phalanx pawns).
+  - **~1,076 jointly Texel-tuned MG/EG parameters** (trained via multi-threaded Adam in `tools/texel_tune.c` over 1.42M quiet labeled positions): 24-point tapered PSTs, material, piece mobility curves, 4096-entry per-thread Pawn Hash Table (passed, candidate passed, connected passed, doubled, isolated/half-open isolated, backward, and separate rank-scaled connected vs. phalanx pawns).
   - **Threats & Safe King-Ring Checks**: pawn/minor/rook piece threats, undefended hanging pieces, safe pawn-push threats, and safe N/B/R/Q king-ring checks.
   - Dynamic passed-pawn evaluation (rook behind/in front of passer, endgame king proximity, enemy-blockaded passer discount, free/clear-path bonuses, and Rule of the Square for unstoppable pawn-endgame passers).
-  - Safe mobility, supported knight outposts, bishop pair, single-bishop color-complex (bad bishop) penalty, connected rooks, open/semi-open/7th-rank rooks, castled king pawn-shield + open/semi-open king files + enemy pawn storm + quadratic attack-zone safety, mop-up, opposite-colored bishop scaling, drawish pawnless/1-pawn endgame scaling, and 50-move progress scaling.
+  - Safe mobility, supported/unsupported knight & bishop outposts, pawn-protected minors, knight/rook pawn-count affinity, bishop pair, single-bishop color-complex (bad bishop) penalty, connected rooks, rook-queen batteries, open/semi-open/7th-rank rooks, castled king pawn-shield + open/semi-open king files + enemy pawn storm + quadratic attack-zone safety, mop-up, opposite-colored bishop scaling, drawish pawnless/1-pawn endgame scaling, and 50-move progress scaling.
   - **Built-in 24 KB exact KPK retrograde bitbase** (196,608 states) + `KBNK` matching-color corner drive, `KBPK` wrong-bishop rook-pawn draw, and `KQKP` 7th-rank recognizers.
   - **Syzygy 3–7 Piece Tablebases** (MIT Fathom, zero-conversion direct bitboard pass-through, in-search WDL + root DTZ, piece-count-aware probe depth to prevent 6/7-piece disk thrashing, `UseSyzygy` toggle, `tbhits` reporting).
   - **Felicity 3–5 Piece DTM Tablebases** (optional MIT `nguyenpham/FelicityEgtb` prober): exact shortest-mate distance (`Mate in N`), full DTM PV line, 50-move-rule safety check (`halfmove_clock + dtm_plies <= 100`), `UseFelicity` toggle, optional root-DTM probing (`FelicityRootProbe`), and on-demand `felicity` UCI / `--felicity` CLI endgame checking.
@@ -98,7 +98,7 @@ Pre-built binaries are available on the [Releases](https://github.com/tedsummers
   - Startpos d=5 (64-bit / 32-bit): `4,865,609` in **17 ms (286 Mnps)** / **32 ms (152 Mnps)**
   - Startpos d=6 (64-bit): `119,060,324` in **365 ms (326 Mnps)**
 - **Search Speed & Determinism (`--bench 13 1`)**:
-  - Exact `642,907` nodes on both 64-bit (**207 ms, 3.11 Mnps**) and 32-bit (**275 ms, 2.34 Mnps**)
+  - Exact `557,527` nodes on both 64-bit (**176 ms, 3.17 Mnps**) and 32-bit (**253 ms, 2.20 Mnps**)
 - **Lazy SMP Scaling (QGD middlegame, `movetime 1500ms`, `Hash=64`)**:
   - `1T`: depth 19 / `3.02 Mnps`
   - `2T`: `6.20 Mnps` (`2.05×`)
@@ -106,7 +106,7 @@ Pre-built binaries are available on the [Releases](https://github.com/tedsummers
   - `8T`: depth 20 / `19.47 Mnps` (`6.45×`)
   - `16T`: depth 20 / **`29.40 Mnps`** (`42.6M` nodes in `1.45s`)
 - **Calibrated Playing Strength (`fastchess` gauntlets & A/B matches, `tc=8+0.08`, `Hash=64`, `OwnBook=false`)**:
-  - **~2970–2990 CCRL Blitz (1T)** (~3150–3250 multi-threaded + Syzygy; `+119.1 Elo` over `v2026.5` at `100.00%` LOS, **51.0% vs Stockfish `UCI_Elo=2950`**, and **`+364 Elo` cumulative over `v2026.0`** across 700 head-to-head games).
+  - **~2990–3010 CCRL Blitz (1T)** (~3170–3270 multi-threaded + Syzygy; **`+17.4 Elo`** over `v2026.6` at `88.9%` LOS across 200 games, **54.0% vs Stockfish `UCI_Elo=2950`**, and **`+381 Elo` cumulative over `v2026.0`** across 900 head-to-head games).
   - **`GambitMode` + `SpeculativeMode` combined**: **~2965–2985 CCRL Blitz (1T)** (`49.5/100`, `-3.5 ± 38.1 Elo` vs default `v2026.6`).
 
 ---
