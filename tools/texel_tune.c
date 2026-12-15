@@ -40,6 +40,35 @@ static double g_w_eg[TP_TOTAL];
 static double g_m_mg[TP_TOTAL], g_v_mg[TP_TOTAL];
 static double g_m_eg[TP_TOTAL], g_v_eg[TP_TOTAL];
 
+static void load_weights_from_header(void) {
+    memset(g_w_mg, 0, sizeof(g_w_mg));
+    memset(g_w_eg, 0, sizeof(g_w_eg));
+    for (int i = 0; i < 5; i++) {
+        g_w_mg[TP_MAT + i] = MAT_MG[i];
+        g_w_eg[TP_MAT + i] = MAT_EG[i];
+    }
+    for (int pt = 0; pt < 6; pt++) {
+        for (int sq = 0; sq < 64; sq++) {
+            g_w_mg[TP_PST + pt * 64 + sq] = MG_PST[pt][sq];
+            g_w_eg[TP_PST + pt * 64 + sq] = EG_PST[pt][sq];
+        }
+    }
+    for (int i = 0; i < 9; i++)  { g_w_mg[TP_MOB_N + i] = MOB_N_MG[i]; g_w_eg[TP_MOB_N + i] = MOB_N_EG[i]; }
+    for (int i = 0; i < 14; i++) { g_w_mg[TP_MOB_B + i] = MOB_B_MG[i]; g_w_eg[TP_MOB_B + i] = MOB_B_EG[i]; }
+    for (int i = 0; i < 15; i++) { g_w_mg[TP_MOB_R + i] = MOB_R_MG[i]; g_w_eg[TP_MOB_R + i] = MOB_R_EG[i]; }
+    for (int i = 0; i < 28; i++) { g_w_mg[TP_MOB_Q + i] = MOB_Q_MG[i]; g_w_eg[TP_MOB_Q + i] = MOB_Q_EG[i]; }
+    for (int i = 0; i < 8; i++) {
+        g_w_mg[TP_PASSED + i]    = PASSED_MG[i];    g_w_eg[TP_PASSED + i]    = PASSED_EG[i];
+        g_w_mg[TP_CONNECTED + i] = CONNECTED_MG[i]; g_w_eg[TP_CONNECTED + i] = CONNECTED_EG[i];
+        g_w_mg[TP_CANDIDATE + i] = CANDIDATE_MG[i]; g_w_eg[TP_CANDIDATE + i] = CANDIDATE_EG[i];
+    }
+    for (int i = 0; i < 5; i++) g_w_mg[TP_STORM + i] = STORM_PEN[i];
+    for (int i = 0; i < ES_COUNT; i++) {
+        g_w_mg[TP_SCALAR + i] = SCALAR_MG[i];
+        g_w_eg[TP_SCALAR + i] = SCALAR_EG[i];
+    }
+}
+
 static void init_weights_clean(void) {
     memset(g_w_mg, 0, sizeof(g_w_mg));
     memset(g_w_eg, 0, sizeof(g_w_eg));
@@ -235,6 +264,9 @@ static void write_eval_params_header(const char *path) {
         "ES_THREAT_MINOR_ROOK", "ES_THREAT_MINOR_QUEEN", "ES_THREAT_ROOK_QUEEN",
         "ES_THREAT_HANGING", "ES_THREAT_PAWN_PUSH",
         "ES_SAFE_CHECK_N", "ES_SAFE_CHECK_B", "ES_SAFE_CHECK_R", "ES_SAFE_CHECK_Q",
+        "ES_KNIGHT_PAWN_ADJ", "ES_ROOK_PAWN_ADJ",
+        "ES_BISHOP_OUTPOST_SUPP", "ES_BISHOP_OUTPOST_UNSUPP",
+        "ES_MINOR_PROT_PAWN", "ES_ROOK_QUEEN_BATTERY",
         "ES_TEMPO"
     };
 
@@ -269,7 +301,7 @@ int main(int argc, char **argv) {
 
     bitboard_init();
     endgame_init();
-    init_weights_clean();
+    load_weights_from_header();
 
     FILE *fp = fopen(epd_path, "r");
     if (!fp) { perror("fopen epd"); return 1; }
@@ -353,6 +385,8 @@ int main(int argc, char **argv) {
     printf("Loaded %zu positions (%zu train, %zu val, %.1f avg coeffs/pos, trace max_err=%d cp)\n",
            g_num_pos, g_num_train, g_num_pos - g_num_train,
            (double)coeff_used / (double)g_num_pos, max_err);
+
+    init_weights_clean();
 
     double k_scale = find_optimal_k();
     double init_train = compute_mse(0, g_num_train, k_scale);

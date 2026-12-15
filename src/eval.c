@@ -304,6 +304,7 @@ int16_t eval_position(Engine *e) {
     TR_BOTH(TP_PST + PT_KING * 64 + (bk ^ 56), -1);
 
     /* 3. Piece Material, PSTs, Safe Bitboard Mobility, Outposts, Rook Files & King Attacks */
+    int pawn_adj = bb_popcount(wp | bp) - 8;
     for (uint8_t c = 0; c < 2; c++) {
         uint8_t opp = c ^ 1u;
         int sign = (c == WHITE) ? 1 : -1;
@@ -339,6 +340,16 @@ int16_t eval_position(Engine *e) {
                 mg += sign * SCALAR_MG[idx];
                 eg += sign * SCALAR_EG[idx];
                 TR_BOTH(TP_SCALAR + idx, sign);
+            }
+            if (own_pa & sq_bb(sq)) {
+                mg += sign * SCALAR_MG[ES_MINOR_PROT_PAWN];
+                eg += sign * SCALAR_EG[ES_MINOR_PROT_PAWN];
+                TR_BOTH(TP_SCALAR + ES_MINOR_PROT_PAWN, sign);
+            }
+            if (pawn_adj != 0) {
+                mg += sign * pawn_adj * SCALAR_MG[ES_KNIGHT_PAWN_ADJ];
+                eg += sign * pawn_adj * SCALAR_EG[ES_KNIGHT_PAWN_ADJ];
+                TR_BOTH(TP_SCALAR + ES_KNIGHT_PAWN_ADJ, sign * pawn_adj);
             }
         }
 
@@ -376,6 +387,20 @@ int16_t eval_position(Engine *e) {
                 eg += sign * same_p * SCALAR_EG[ES_BAD_BISHOP];
                 TR_BOTH(TP_SCALAR + ES_BAD_BISHOP, sign * same_p);
             }
+
+            /* Supported / Unsupported Bishop Outpost on ranks 4-6 (rel_r 3..5) */
+            int rel_r = (c == WHITE) ? (sq >> 3) : (7 - (sq >> 3));
+            if (rel_r >= 3 && rel_r <= 5 && (OUTPOST_MASK[c][sq] & opp_p) == 0) {
+                int idx = (own_pa & sq_bb(sq)) ? ES_BISHOP_OUTPOST_SUPP : ES_BISHOP_OUTPOST_UNSUPP;
+                mg += sign * SCALAR_MG[idx];
+                eg += sign * SCALAR_EG[idx];
+                TR_BOTH(TP_SCALAR + idx, sign);
+            }
+            if (own_pa & sq_bb(sq)) {
+                mg += sign * SCALAR_MG[ES_MINOR_PROT_PAWN];
+                eg += sign * SCALAR_EG[ES_MINOR_PROT_PAWN];
+                TR_BOTH(TP_SCALAR + ES_MINOR_PROT_PAWN, sign);
+            }
         }
 
         /* Rooks */
@@ -403,6 +428,16 @@ int16_t eval_position(Engine *e) {
                 mg += sign * SCALAR_MG[ES_CONN_ROOK];
                 eg += sign * SCALAR_EG[ES_CONN_ROOK];
                 TR_BOTH(TP_SCALAR + ES_CONN_ROOK, sign);
+            }
+            if (att & e->bb[c][PT_QUEEN]) {
+                mg += sign * SCALAR_MG[ES_ROOK_QUEEN_BATTERY];
+                eg += sign * SCALAR_EG[ES_ROOK_QUEEN_BATTERY];
+                TR_BOTH(TP_SCALAR + ES_ROOK_QUEEN_BATTERY, sign);
+            }
+            if (pawn_adj != 0) {
+                mg += sign * pawn_adj * SCALAR_MG[ES_ROOK_PAWN_ADJ];
+                eg += sign * pawn_adj * SCALAR_EG[ES_ROOK_PAWN_ADJ];
+                TR_BOTH(TP_SCALAR + ES_ROOK_PAWN_ADJ, sign * pawn_adj);
             }
 
             if ((FILE_BB[f] & own_p) == 0) {
