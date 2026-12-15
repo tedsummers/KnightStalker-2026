@@ -60,6 +60,7 @@ static void load_weights_from_header(void) {
     for (int i = 0; i < 8; i++) {
         g_w_mg[TP_PASSED + i]    = PASSED_MG[i];    g_w_eg[TP_PASSED + i]    = PASSED_EG[i];
         g_w_mg[TP_CONNECTED + i] = CONNECTED_MG[i]; g_w_eg[TP_CONNECTED + i] = CONNECTED_EG[i];
+        g_w_mg[TP_PHALANX + i]   = PHALANX_MG[i];   g_w_eg[TP_PHALANX + i]   = PHALANX_EG[i];
         g_w_mg[TP_CANDIDATE + i] = CANDIDATE_MG[i]; g_w_eg[TP_CANDIDATE + i] = CANDIDATE_EG[i];
     }
     for (int i = 0; i < 5; i++) g_w_mg[TP_STORM + i] = STORM_PEN[i];
@@ -172,6 +173,8 @@ static void zero_fixed_slots(void) {
     g_w_mg[TP_PASSED + 7] = 0; g_w_eg[TP_PASSED + 7] = 0;
     g_w_mg[TP_CONNECTED + 0] = 0; g_w_eg[TP_CONNECTED + 0] = 0;
     g_w_mg[TP_CONNECTED + 7] = 0; g_w_eg[TP_CONNECTED + 7] = 0;
+    g_w_mg[TP_PHALANX + 0] = 0; g_w_eg[TP_PHALANX + 0] = 0;
+    g_w_mg[TP_PHALANX + 7] = 0; g_w_eg[TP_PHALANX + 7] = 0;
     g_w_mg[TP_CANDIDATE + 0] = 0; g_w_eg[TP_CANDIDATE + 0] = 0;
     g_w_mg[TP_CANDIDATE + 1] = 0; g_w_eg[TP_CANDIDATE + 1] = 0;
     g_w_mg[TP_CANDIDATE + 6] = 0; g_w_eg[TP_CANDIDATE + 6] = 0;
@@ -233,10 +236,11 @@ static void write_eval_params_header(const char *path) {
     }
     fprintf(f, "\n");
 
-    static const struct { const char *name; int base; } p_arrs[3] = {
-        { "PASSED", TP_PASSED }, { "CONNECTED", TP_CONNECTED }, { "CANDIDATE", TP_CANDIDATE },
+    static const struct { const char *name; int base; } p_arrs[4] = {
+        { "PASSED", TP_PASSED }, { "CONNECTED", TP_CONNECTED },
+        { "PHALANX", TP_PHALANX }, { "CANDIDATE", TP_CANDIDATE },
     };
-    for (int a = 0; a < 3; a++) {
+    for (int a = 0; a < 4; a++) {
         for (int ph = 0; ph < 2; ph++) {
             const double *w = (ph == 0) ? g_w_mg : g_w_eg;
             fprintf(f, "static const int16_t %s_%s[8] = { ", p_arrs[a].name, ph == 0 ? "MG" : "EG");

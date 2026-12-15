@@ -17,8 +17,9 @@ enum {
     TP_MOB_Q     = TP_MOB_R + 15,             /* 28  (427..454) */
     TP_PASSED    = TP_MOB_Q + 28,             /* 8   (455..462) */
     TP_CONNECTED = TP_PASSED + 8,             /* 8   (463..470) */
-    TP_CANDIDATE = TP_CONNECTED + 8,          /* 8   (471..478) */
-    TP_STORM     = TP_CANDIDATE + 8,          /* 5   (479..483) */
+    TP_PHALANX   = TP_CONNECTED + 8,          /* 8   (471..478) */
+    TP_CANDIDATE = TP_PHALANX + 8,            /* 8   (479..486) */
+    TP_STORM     = TP_CANDIDATE + 8,          /* 5   (487..491) */
     TP_SCALAR    = TP_STORM + 5,              /* ES_COUNT       */
     TP_TOTAL     = TP_SCALAR + ES_COUNT
 };
@@ -134,9 +135,13 @@ static void eval_pawns_bb(Engine *e, int *out_mg, int *out_eg, Bitboard passed_b
             }
         }
 
-        if (defended || phalanx) {
+        if (defended) {
             mg += CONNECTED_MG[r]; eg += CONNECTED_EG[r];
             TR_BOTH(TP_CONNECTED + r, 1);
+        }
+        if (phalanx) {
+            mg += PHALANX_MG[r]; eg += PHALANX_EG[r];
+            TR_BOTH(TP_PHALANX + r, 1);
         }
 
         if ((PASSED_MASK[WHITE][sq] & bp) == 0 && !doubled) {
@@ -202,11 +207,14 @@ static void eval_pawns_bb(Engine *e, int *out_mg, int *out_eg, Bitboard passed_b
             }
         }
 
-        if (defended || phalanx) {
+        if (defended) {
             mg -= CONNECTED_MG[rel_r]; eg -= CONNECTED_EG[rel_r];
             TR_BOTH(TP_CONNECTED + rel_r, -1);
         }
-
+        if (phalanx) {
+            mg -= PHALANX_MG[rel_r]; eg -= PHALANX_EG[rel_r];
+            TR_BOTH(TP_PHALANX + rel_r, -1);
+        }
         if ((PASSED_MASK[BLACK][sq] & wp) == 0 && !doubled) {
             mg -= PASSED_MG[rel_r]; eg -= PASSED_EG[rel_r];
             TR_BOTH(TP_PASSED + rel_r, -1);
