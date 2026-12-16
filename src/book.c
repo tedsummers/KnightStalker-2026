@@ -200,6 +200,18 @@ done:
         }
     }
 
+    /* Standard Mode: never play the King's Gambit (1. e4 e5 2. f4) as White */
+    if (!e->opt_gambit_mode && e->game_ply == 2 && e->stm == WHITE &&
+        move_from(e->game_hist[0].mv) == SQ_E2 && move_to(e->game_hist[0].mv) == SQ_E4 &&
+        move_from(e->game_hist[1].mv) == SQ_E7 && move_to(e->game_hist[1].mv) == SQ_E5) {
+        int kept = 0;
+        for (int k = 0; k < cand_count; k++) {
+            if (move_from(cands[k]) == SQ_F2 && move_to(cands[k]) == SQ_F4) continue;
+            cands[kept++] = cands[k];
+        }
+        cand_count = kept;
+    }
+
     if (cand_count == 0) {
         e->book_enabled = false;
         return false;
