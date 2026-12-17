@@ -312,7 +312,18 @@ int16_t eval_position(Engine *e) {
     TR_BOTH(TP_PST + PT_KING * 64 + (bk ^ 56), -1);
 
     /* 3. Piece Material, PSTs, Safe Bitboard Mobility, Outposts, Rook Files & King Attacks */
-    int pawn_adj = bb_popcount(wp | bp) - 8;
+    static const Bitboard KING_FLANK[8] = {
+        UINT64_C(0x0707070707070707), /* a: a-c */
+        UINT64_C(0x0707070707070707), /* b: a-c */
+        UINT64_C(0x0F0F0F0F0F0F0F0F), /* c: a-d */
+        UINT64_C(0x3C3C3C3C3C3C3C3C), /* d: c-f */
+        UINT64_C(0x3C3C3C3C3C3C3C3C), /* e: c-f */
+        UINT64_C(0xF0F0F0F0F0F0F0F0), /* f: e-h */
+        UINT64_C(0xE0E0E0E0E0E0E0E0), /* g: f-h */
+        UINT64_C(0xE0E0E0E0E0E0E0E0), /* h: f-h */
+    };
+    Bitboard all_pawns = wp | bp;
+    int pawn_adj = bb_popcount(all_pawns) - 8;
     for (uint8_t c = 0; c < 2; c++) {
         uint8_t opp = c ^ 1u;
         int sign = (c == WHITE) ? 1 : -1;
@@ -322,9 +333,21 @@ int16_t eval_position(Engine *e) {
         Bitboard opp_pa = (c == WHITE) ? bp_att : wp_att;
         Bitboard safe_mob = ~(e->occ[c] | opp_pa);
         Bitboard opp_kz   = king_zone[opp];
+        Bitboard blocked_own_p = own_p & ((c == WHITE) ? (opp_p >> 8) : (opp_p << 8));
+
+        if ((all_pawns & KING_FLANK[e->king_sq[c] & 7]) == 0) {
+            mg += sign * SCALAR_MG[ES_KING_PAWNLESS_FLANK];
+            eg += sign * SCALAR_EG[ES_KING_PAWNLESS_FLANK];
+            TR_BOTH(TP_SCALAR + ES_KING_PAWNLESS_FLANK, sign);
+        }
 
         /* Knights */
         Bitboard b = e->bb[c][PT_KNIGHT];
+        if (bb_more_than_one(b)) {
+            mg += sign * SCALAR_MG[ES_KNIGHT_PAIR];
+            eg += sign * SCALAR_EG[ES_KNIGHT_PAIR];
+            TR_BOTH(TP_SCALAR + ES_KNIGHT_PAIR, sign);
+        }
         while (b) {
             int sq  = bb_pop_lsb(&b);
             int psq = (c == WHITE) ? sq : (sq ^ 56);
@@ -386,14 +409,28 @@ int16_t eval_position(Engine *e) {
             TR_BOTH(TP_MOB_B + mob, sign);
             if (att & opp_kz) { king_att_cnt[c]++; king_att_wgt[c] += 2; }
 
+            Bitboard color_bb = (((sq >> 3) + (sq & 7)) & 1)
+                ? UINT64_C(0x55AA55AA55AA55AA)
+                : UINT64_C(0xAA55AA55AA55AA55);
             if (!has_bpair) {
-                Bitboard color_bb = (((sq >> 3) + (sq & 7)) & 1)
-                    ? UINT64_C(0x55AA55AA55AA55AA)
-                    : UINT64_C(0xAA55AA55AA55AA55);
                 int same_p = bb_popcount(own_p & color_bb);
                 mg += sign * same_p * SCALAR_MG[ES_BAD_BISHOP];
                 eg += sign * same_p * SCALAR_EG[ES_BAD_BISHOP];
                 TR_BOTH(TP_SCALAR + ES_BAD_BISHOP, sign * same_p);
+            }
+            Bitboard ram_bb = blocked_own_p & color_bb;
+            if (ram_bb) {
+                int ram_p = bb_popcount(ram_bb);
+                mg += sign * ram_p * SCALAR_MG[ES_BISHOP_RAMMED];
+                eg += sign * ram_p * SCALAR_EG[ES_BISHOP_RAMMED];
+                TR_BOTH(TP_SCALAR + ES_BISHOP_RAMMED, sign * ram_p);
+            }
+            Bitboard opp_c_bb = opp_p & color_bb;
+            if (opp_c_bb) {
+                int opp_cp = bb_popcount(opp_c_bb);
+                mg += sign * opp_cp * SCALAR_MG[ES_BISHOP_OPP_PAWN];
+                eg += sign * opp_cp * SCALAR_EG[ES_BISHOP_OPP_PAWN];
+                TR_BOTH(TP_SCALAR + ES_BISHOP_OPP_PAWN, sign * opp_cp);
             }
 
             /* Supported / Unsupported Bishop Outpost on ranks 4-6 (rel_r 3..5) */
@@ -413,6 +450,11 @@ int16_t eval_position(Engine *e) {
 
         /* Rooks */
         b = e->bb[c][PT_ROOK];
+        if (bb_more_than_one(b)) {
+            mg += sign * SCALAR_MG[ES_ROOK_PAIR];
+            eg += sign * SCALAR_EG[ES_ROOK_PAIR];
+            TR_BOTH(TP_SCALAR + ES_ROOK_PAIR, sign);
+        }
         while (b) {
             int sq  = bb_pop_lsb(&b);
             int psq = (c == WHITE) ? sq : (sq ^ 56);
@@ -605,45 +647,52 @@ int16_t eval_position(Engine *e) {
         Bitboard minor_att  = att_by[c][PT_KNIGHT] | att_by[c][PT_BISHOP];
 
         /* Pawn threats on enemy pieces */
+        Bitboard tb;
         int n;
-        if ((n = bb_popcount(att_by[c][PT_PAWN] & opp_minors)) > 0) {
+        if ((tb = att_by[c][PT_PAWN] & opp_minors) != 0) {
+            n = bb_popcount(tb);
             mg += sign * n * SCALAR_MG[ES_THREAT_PAWN_MINOR];
             eg += sign * n * SCALAR_EG[ES_THREAT_PAWN_MINOR];
             TR_BOTH(TP_SCALAR + ES_THREAT_PAWN_MINOR, sign * n);
         }
-        if ((n = bb_popcount(att_by[c][PT_PAWN] & opp_rooks)) > 0) {
+        if ((tb = att_by[c][PT_PAWN] & opp_rooks) != 0) {
+            n = bb_popcount(tb);
             mg += sign * n * SCALAR_MG[ES_THREAT_PAWN_ROOK];
             eg += sign * n * SCALAR_EG[ES_THREAT_PAWN_ROOK];
             TR_BOTH(TP_SCALAR + ES_THREAT_PAWN_ROOK, sign * n);
         }
-        if ((n = bb_popcount(att_by[c][PT_PAWN] & opp_queens)) > 0) {
+        if ((tb = att_by[c][PT_PAWN] & opp_queens) != 0) {
+            n = bb_popcount(tb);
             mg += sign * n * SCALAR_MG[ES_THREAT_PAWN_QUEEN];
             eg += sign * n * SCALAR_EG[ES_THREAT_PAWN_QUEEN];
             TR_BOTH(TP_SCALAR + ES_THREAT_PAWN_QUEEN, sign * n);
         }
 
         /* Minor threats on enemy rooks/queens */
-        if ((n = bb_popcount(minor_att & opp_rooks)) > 0) {
+        if ((tb = minor_att & opp_rooks) != 0) {
+            n = bb_popcount(tb);
             mg += sign * n * SCALAR_MG[ES_THREAT_MINOR_ROOK];
             eg += sign * n * SCALAR_EG[ES_THREAT_MINOR_ROOK];
             TR_BOTH(TP_SCALAR + ES_THREAT_MINOR_ROOK, sign * n);
         }
-        if ((n = bb_popcount(minor_att & opp_queens)) > 0) {
+        if ((tb = minor_att & opp_queens) != 0) {
+            n = bb_popcount(tb);
             mg += sign * n * SCALAR_MG[ES_THREAT_MINOR_QUEEN];
             eg += sign * n * SCALAR_EG[ES_THREAT_MINOR_QUEEN];
             TR_BOTH(TP_SCALAR + ES_THREAT_MINOR_QUEEN, sign * n);
         }
 
         /* Rook threats on enemy queens */
-        if ((n = bb_popcount(att_by[c][PT_ROOK] & opp_queens)) > 0) {
+        if ((tb = att_by[c][PT_ROOK] & opp_queens) != 0) {
+            n = bb_popcount(tb);
             mg += sign * n * SCALAR_MG[ES_THREAT_ROOK_QUEEN];
             eg += sign * n * SCALAR_EG[ES_THREAT_ROOK_QUEEN];
             TR_BOTH(TP_SCALAR + ES_THREAT_ROOK_QUEEN, sign * n);
         }
 
         /* Undefended (hanging) enemy non-pawn pieces attacked by us */
-        Bitboard hanging = (e->occ[opp] & ~opp_p & ~sq_bb(e->king_sq[opp])) & att_all[c] & ~att_all[opp];
-        if ((n = bb_popcount(hanging)) > 0) {
+        if ((tb = (e->occ[opp] & ~opp_p & ~sq_bb(e->king_sq[opp])) & att_all[c] & ~att_all[opp]) != 0) {
+            n = bb_popcount(tb);
             mg += sign * n * SCALAR_MG[ES_THREAT_HANGING];
             eg += sign * n * SCALAR_EG[ES_THREAT_HANGING];
             TR_BOTH(TP_SCALAR + ES_THREAT_HANGING, sign * n);
@@ -651,22 +700,26 @@ int16_t eval_position(Engine *e) {
 
         /* Undefended enemy pawns attacked by us, plus minor/rook threats on weak pawns & minors */
         Bitboard weak_opp_p = opp_p & ~opp_pa;
-        if ((n = bb_popcount(opp_p & att_all[c] & ~att_all[opp])) > 0) {
+        if ((tb = opp_p & att_all[c] & ~att_all[opp]) != 0) {
+            n = bb_popcount(tb);
             mg += sign * n * SCALAR_MG[ES_THREAT_HANGING_PAWN];
             eg += sign * n * SCALAR_EG[ES_THREAT_HANGING_PAWN];
             TR_BOTH(TP_SCALAR + ES_THREAT_HANGING_PAWN, sign * n);
         }
-        if ((n = bb_popcount(minor_att & weak_opp_p)) > 0) {
+        if ((tb = minor_att & weak_opp_p) != 0) {
+            n = bb_popcount(tb);
             mg += sign * n * SCALAR_MG[ES_THREAT_MINOR_PAWN];
             eg += sign * n * SCALAR_EG[ES_THREAT_MINOR_PAWN];
             TR_BOTH(TP_SCALAR + ES_THREAT_MINOR_PAWN, sign * n);
         }
-        if ((n = bb_popcount(att_by[c][PT_ROOK] & weak_opp_p)) > 0) {
+        if ((tb = att_by[c][PT_ROOK] & weak_opp_p) != 0) {
+            n = bb_popcount(tb);
             mg += sign * n * SCALAR_MG[ES_THREAT_ROOK_PAWN];
             eg += sign * n * SCALAR_EG[ES_THREAT_ROOK_PAWN];
             TR_BOTH(TP_SCALAR + ES_THREAT_ROOK_PAWN, sign * n);
         }
-        if ((n = bb_popcount(att_by[c][PT_ROOK] & (opp_minors & ~opp_pa))) > 0) {
+        if ((tb = att_by[c][PT_ROOK] & (opp_minors & ~opp_pa)) != 0) {
+            n = bb_popcount(tb);
             mg += sign * n * SCALAR_MG[ES_THREAT_ROOK_MINOR];
             eg += sign * n * SCALAR_EG[ES_THREAT_ROOK_MINOR];
             TR_BOTH(TP_SCALAR + ES_THREAT_ROOK_MINOR, sign * n);
@@ -676,7 +729,8 @@ int16_t eval_position(Engine *e) {
         Bitboard push = (c == WHITE) ? ((own_p << 8) & ~occ) : ((own_p >> 8) & ~occ);
         push &= ~opp_pa;
         Bitboard push_att = (c == WHITE) ? white_pawn_attacks_bb(push) : black_pawn_attacks_bb(push);
-        if ((n = bb_popcount(push_att & (opp_minors | opp_rooks | opp_queens))) > 0) {
+        if ((tb = push_att & (opp_minors | opp_rooks | opp_queens)) != 0) {
+            n = bb_popcount(tb);
             mg += sign * n * SCALAR_MG[ES_THREAT_PAWN_PUSH];
             eg += sign * n * SCALAR_EG[ES_THREAT_PAWN_PUSH];
             TR_BOTH(TP_SCALAR + ES_THREAT_PAWN_PUSH, sign * n);
@@ -686,13 +740,15 @@ int16_t eval_position(Engine *e) {
         int opp_k = e->king_sq[opp];
         Bitboard safe_chk = ~e->occ[c] & ~att_all[opp];
         if (safe_chk) {
-            Bitboard b_chk_sq = bishop_attacks(opp_k, occ);
-            Bitboard r_chk_sq = rook_attacks(opp_k, occ);
             if ((KNIGHT_ATT[opp_k] & att_by[c][PT_KNIGHT] & safe_chk) != 0) {
                 mg += sign * SCALAR_MG[ES_SAFE_CHECK_N];
                 eg += sign * SCALAR_EG[ES_SAFE_CHECK_N];
                 TR_BOTH(TP_SCALAR + ES_SAFE_CHECK_N, sign);
             }
+            Bitboard b_cand = (att_by[c][PT_BISHOP] | att_by[c][PT_QUEEN]) & safe_chk;
+            Bitboard r_cand = (att_by[c][PT_ROOK]   | att_by[c][PT_QUEEN]) & safe_chk;
+            Bitboard b_chk_sq = b_cand ? bishop_attacks(opp_k, occ) : 0;
+            Bitboard r_chk_sq = r_cand ? rook_attacks(opp_k, occ)   : 0;
             if ((b_chk_sq & att_by[c][PT_BISHOP] & safe_chk) != 0) {
                 mg += sign * SCALAR_MG[ES_SAFE_CHECK_B];
                 eg += sign * SCALAR_EG[ES_SAFE_CHECK_B];

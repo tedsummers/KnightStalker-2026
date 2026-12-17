@@ -34,7 +34,15 @@ void bitboard_init(void);
 }
 
 [[nodiscard]] static inline int bb_popcount(Bitboard b) {
+#if defined(__POPCNT__) || defined(__aarch64__) || defined(__ARM_NEON)
     return __builtin_popcountll(b);
+#else
+    /* Branchless inline SWAR popcount — avoids slow libgcc __popcountdi2 calls */
+    b -= (b >> 1) & UINT64_C(0x5555555555555555);
+    b = (b & UINT64_C(0x3333333333333333)) + ((b >> 2) & UINT64_C(0x3333333333333333));
+    b = (b + (b >> 4)) & UINT64_C(0x0F0F0F0F0F0F0F0F);
+    return (int)((b * UINT64_C(0x0101010101010101)) >> 56);
+#endif
 }
 
 [[nodiscard]] static inline int bb_lsb(Bitboard b) {

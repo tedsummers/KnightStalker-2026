@@ -58,4 +58,15 @@ void tt_store(TranspositionTable *tt, uint64_t key, int ply, int depth, uint8_t 
               int16_t score, int16_t static_eval, uint16_t move);
 int  tt_hashfull(const TranspositionTable *tt);
 
+static inline void tt_prefetch(const TranspositionTable *tt, uint64_t key) {
+#if defined(__GNUC__) || defined(__clang__)
+    if (KS_LIKELY(tt && tt->buckets)) {
+        __builtin_prefetch(&tt->buckets[key & tt->bucket_mask], 0, 1);
+    }
+#else
+    (void)tt;
+    (void)key;
+#endif
+}
+
 #endif /* KS_TT_H */

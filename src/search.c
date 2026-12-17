@@ -230,13 +230,7 @@ static inline void update_eval_corr(Engine *e, int ply, int depth, int diff) {
 }
 
 static inline bool see_ge_zero(const Engine *e, Move mv) {
-    if (!move_is_promo(mv)) {
-        uint8_t vpt = move_is_ep(mv) ? PT_PAWN
-                    : (e->board[move_to(mv)] != NO_PIECE ? pc_type(e->board[move_to(mv)]) : PT_NONE);
-        uint8_t apt = pc_type(e->board[move_from(mv)]);
-        if (SEE_PIECE_VAL[vpt] >= SEE_PIECE_VAL[apt]) return true;
-    }
-    return see_exact(e, mv) >= 0;
+    return see_ge(e, mv, 0);
 }
 
 static inline int mvv_lva_score(const Engine *e, Move m) {
@@ -326,19 +320,19 @@ static int16_t qsearch(Engine *e, int ply, int16_t alpha, int16_t beta, bool in_
         Move mv = pick_best_move(moves, scores, i, count);
 
         if (!in_check) {
-            if (!is_move_legal(e, mv, pinned)) continue;
-
             uint8_t vpt = move_is_ep(mv) ? PT_PAWN
                         : (e->board[move_to(mv)] != NO_PIECE ? pc_type(e->board[move_to(mv)]) : PT_NONE);
             int delta = SEE_PIECE_VAL[vpt] + (move_is_promo(mv) ? 800 : 0) + 180;
             if (stand_pat + delta < alpha && e->phase > 2) continue;
 
+            if (!is_move_legal(e, mv, pinned)) continue;
             if (mv != tt_move && !see_ge_zero(e, mv)) continue;
         }
 
         legal_moves++;
         bool gchk = gives_check(e, mv);
         do_move(e, ply, mv);
+        tt_prefetch(e->tt, e->hash);
         int16_t score = (int16_t)(-qsearch(e, ply + 1, (int16_t)(-beta), (int16_t)(-alpha), gchk));
         undo_move(e, ply, mv);
 
@@ -498,6 +492,7 @@ static int16_t negamax(Engine *e, int ply, int depth, int16_t alpha, int16_t bet
         if (r >= depth) r = depth - 1;
 
         do_null_move(e, ply);
+        tt_prefetch(e->tt, e->hash);
         int16_t nm_score = (int16_t)(-negamax(e, ply + 1, depth - 1 - r,
                                               (int16_t)(-beta), (int16_t)(-beta + 1),
                                               false, false, !cutnode, root_depth));
@@ -535,9 +530,10 @@ static int16_t negamax(Engine *e, int ply, int depth, int16_t alpha, int16_t bet
             for (int i = 0; i < pc_cnt; i++) {
                 Move pm = pc_moves[i];
                 if (!is_move_legal(e, pm, pc_pinned)) continue;
-                if (see_exact(e, pm) < see_thresh) continue;
+                if (!see_ge(e, pm, see_thresh)) continue;
                 bool gchk = gives_check(e, pm);
                 do_move(e, ply, pm);
+                tt_prefetch(e->tt, e->hash);
                 int16_t pc_sc = (int16_t)(-qsearch(e, ply + 1, (int16_t)(-pc_beta),
                                                    (int16_t)(-pc_beta + 1), gchk));
                 if (pc_sc >= pc_beta && !e->abort_search) {
@@ -795,11 +791,11 @@ static int16_t negamax(Engine *e, int ply, int depth, int16_t alpha, int16_t bet
                         continue;
                     }
                 }
-                if (depth <= 5 && !is_killer && see_exact(e, mv) < -25 * depth * depth) {
+                if (depth <= 5 && !is_killer && !see_ge(e, mv, -25 * depth * depth)) {
                     continue;
                 }
             } else {
-                if (!pv_node && depth <= 6 && m_order_score < 0 && see_exact(e, mv) < -60 * depth) {
+                if (!pv_node && depth <= 6 && m_order_score < 0 && !see_ge(e, mv, -60 * depth)) {
                     continue;
                 }
             }
@@ -839,6 +835,7 @@ static int16_t negamax(Engine *e, int ply, int depth, int16_t alpha, int16_t bet
         uint64_t root_nodes_before = root_node ? e->nodes : 0;
 
         do_move(e, ply, mv);
+        tt_prefetch(e->tt, e->hash);
         legal_moves++;
         if (!tactical) quiet_moves++;
 
