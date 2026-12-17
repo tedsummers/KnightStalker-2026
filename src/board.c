@@ -278,14 +278,27 @@ bool gives_check(const Engine *e, Move mv) {
     uint8_t pt   = move_is_promo(mv) ? move_promo_pt(mv) : pc_type(pc);
     Bitboard occ = (e->occ_all ^ sq_bb(from)) | sq_bb(to);
 
-    /* 1. Direct check from 'to' */
+    /* 1. Direct check from 'to' (zero magic lookups via LINE_BB / BETWEEN_BB) */
     switch (pt) {
-    case PT_PAWN:   if (PAWN_ATT[us][to] & sq_bb(opp_ksq)) return true; break;
-    case PT_KNIGHT: if (KNIGHT_ATT[to] & sq_bb(opp_ksq))   return true; break;
-    case PT_BISHOP: if (bishop_attacks(to, occ) & sq_bb(opp_ksq)) return true; break;
-    case PT_ROOK:   if (rook_attacks(to, occ)   & sq_bb(opp_ksq)) return true; break;
-    case PT_QUEEN:  if (queen_attacks(to, occ)  & sq_bb(opp_ksq)) return true; break;
-    default: break;
+    case PT_PAWN:
+        if (PAWN_ATT[us][to] & sq_bb(opp_ksq)) return true;
+        break;
+    case PT_KNIGHT:
+        if (KNIGHT_ATT[to] & sq_bb(opp_ksq)) return true;
+        break;
+    case PT_BISHOP:
+        if (LINE_BB[opp_ksq][to] && (to >> 3) != (opp_ksq >> 3) && (to & 7) != (opp_ksq & 7) &&
+            (BETWEEN_BB[opp_ksq][to] & occ) == 0) return true;
+        break;
+    case PT_ROOK:
+        if (((to >> 3) == (opp_ksq >> 3) || (to & 7) == (opp_ksq & 7)) &&
+            to != opp_ksq && (BETWEEN_BB[opp_ksq][to] & occ) == 0) return true;
+        break;
+    case PT_QUEEN:
+        if (LINE_BB[opp_ksq][to] && (BETWEEN_BB[opp_ksq][to] & occ) == 0) return true;
+        break;
+    default:
+        break;
     }
 
     /* 2. Special moves: castling rook check & EP victim-square discovered check */
@@ -303,10 +316,13 @@ bool gives_check(const Engine *e, Move mv) {
             || ((bishop_attacks(opp_ksq, occ) & (e->bb[us][PT_BISHOP] | e->bb[us][PT_QUEEN])) != 0);
     }
 
-    /* 3. Discovered check through 'from' */
+    /* 3. Discovered check through 'from' (single-axis magic lookup only) */
     if (LINE_BB[opp_ksq][from] && !(LINE_BB[opp_ksq][from] & sq_bb(to))) {
-        if (rook_attacks(opp_ksq, occ)   & (e->bb[us][PT_ROOK]   | e->bb[us][PT_QUEEN])) return true;
-        if (bishop_attacks(opp_ksq, occ) & (e->bb[us][PT_BISHOP] | e->bb[us][PT_QUEEN])) return true;
+        if ((from >> 3) == (opp_ksq >> 3) || (from & 7) == (opp_ksq & 7)) {
+            if (rook_attacks(opp_ksq, occ) & (e->bb[us][PT_ROOK] | e->bb[us][PT_QUEEN])) return true;
+        } else {
+            if (bishop_attacks(opp_ksq, occ) & (e->bb[us][PT_BISHOP] | e->bb[us][PT_QUEEN])) return true;
+        }
     }
     return false;
 }
