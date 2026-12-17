@@ -212,6 +212,7 @@ typedef struct Engine {
     int16_t  pawn_corr[2][CORR_HIST_SIZE];     /* Pawn-structure eval correction history */
     int16_t  nonpawn_corr[2][2][NP_CORR_SIZE]; /* Non-pawn piece eval correction [stm][color][hash] */
     int16_t  cont_corr[2][16][64];             /* 1-ply continuation eval correction [stm][prev_pc][prev_to] */
+    int16_t  follow_corr[2][16][64];           /* 2-ply follow-up eval correction [stm][prev2_pc][prev2_to] */
     PawnHashEntry pawn_tt[PAWN_HASH_SIZE];
 
     /* Triangular PV table (full 128-ply depth with exact Move flags) */

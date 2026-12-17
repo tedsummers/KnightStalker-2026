@@ -97,6 +97,7 @@ void search_clear_all(Engine *e) {
     memset(e->pawn_corr,    0, sizeof(e->pawn_corr));
     memset(e->nonpawn_corr, 0, sizeof(e->nonpawn_corr));
     memset(e->cont_corr,    0, sizeof(e->cont_corr));
+    memset(e->follow_corr,  0, sizeof(e->follow_corr));
     memset(e->pawn_tt,      0, sizeof(e->pawn_tt));
     for (int i = 0; i < PLY_STACK_SIZE; i++) {
         e->stack[i].killer1       = MOVE_NONE;
@@ -193,6 +194,12 @@ static inline int16_t adjust_eval_corr(const Engine *e, int ply, int16_t raw_eva
             corr += e->cont_corr[us][prev->moved_pc][move_to(prev->cur_move)] / 2;
         }
     }
+    if (ply >= 2) {
+        const PlyState *prev2 = &e->stack[PLY_BASE + ply - 2];
+        if (prev2->cur_move != MOVE_NONE && prev2->moved_pc != NO_PIECE) {
+            corr += e->follow_corr[us][prev2->moved_pc][move_to(prev2->cur_move)] / 2;
+        }
+    }
     int v = (int)raw_eval + corr / 128;
     if (v >= TB_SCORE_WIN - MAX_PLY) v = TB_SCORE_WIN - MAX_PLY - 1;
     else if (v <= TB_SCORE_LOSS + MAX_PLY) v = TB_SCORE_LOSS + MAX_PLY + 1;
@@ -212,6 +219,12 @@ static inline void update_eval_corr(Engine *e, int ply, int depth, int diff) {
         const PlyState *prev = &e->stack[PLY_BASE + ply - 1];
         if (prev->cur_move != MOVE_NONE && prev->moved_pc != NO_PIECE) {
             corr_entry_update(&e->cont_corr[us][prev->moved_pc][move_to(prev->cur_move)], scaled, weight);
+        }
+    }
+    if (ply >= 2) {
+        const PlyState *prev2 = &e->stack[PLY_BASE + ply - 2];
+        if (prev2->cur_move != MOVE_NONE && prev2->moved_pc != NO_PIECE) {
+            corr_entry_update(&e->follow_corr[us][prev2->moved_pc][move_to(prev2->cur_move)], scaled, weight);
         }
     }
 }
