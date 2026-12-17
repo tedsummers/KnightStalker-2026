@@ -275,6 +275,7 @@ static void write_eval_params_header(const char *path) {
         "ES_KNIGHT_PAWN_ADJ", "ES_ROOK_PAWN_ADJ",
         "ES_BISHOP_OUTPOST_SUPP", "ES_BISHOP_OUTPOST_UNSUPP",
         "ES_MINOR_PROT_PAWN", "ES_ROOK_QUEEN_BATTERY",
+        "ES_KNIGHT_PAIR", "ES_ROOK_PAIR", "ES_BISHOP_RAMMED", "ES_BISHOP_OPP_PAWN", "ES_KING_PAWNLESS_FLANK",
         "ES_TEMPO"
     };
 
