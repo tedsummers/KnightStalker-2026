@@ -412,6 +412,83 @@ int see_exact(const Engine *e, Move mv) {
     return gain[0];
 }
 
+/* Fast early-exit threshold SEE (mathematically equivalent to see_exact(e, mv) >= threshold) */
+bool see_ge(const Engine *e, Move mv, int threshold) {
+    if (move_is_castle(mv)) return 0 >= threshold;
+
+    int from = move_from(mv);
+    int to   = move_to(mv);
+    uint8_t us = e->stm;
+    uint8_t pt = pc_type(e->board[from]);
+
+    int next_val = SEE_PIECE_VAL[pt];
+    int init_cap = 0;
+    if (KS_UNLIKELY(move_is_ep(mv))) {
+        init_cap = SEE_PIECE_VAL[PT_PAWN];
+    } else if (e->board[to] != NO_PIECE) {
+        init_cap = SEE_PIECE_VAL[pc_type(e->board[to])];
+    }
+    if (KS_UNLIKELY(move_is_promo(mv))) {
+        uint8_t ppt = move_promo_pt(mv);
+        init_cap += SEE_PIECE_VAL[ppt] - SEE_PIECE_VAL[PT_PAWN];
+        next_val  = SEE_PIECE_VAL[ppt];
+    }
+
+    int swap = init_cap - threshold;
+    if (swap < 0) return false;
+
+    swap = next_val - swap;
+    if (swap <= 0) return true;
+
+    Bitboard occ = e->occ_all ^ sq_bb(from);
+    if (KS_UNLIKELY(move_is_ep(mv))) {
+        int cap_sq = (us == WHITE) ? (to - 8) : (to + 8);
+        occ ^= sq_bb(cap_sq);
+    }
+
+    Bitboard diag_sliders  = e->bb[WHITE][PT_BISHOP] | e->bb[BLACK][PT_BISHOP]
+                           | e->bb[WHITE][PT_QUEEN]  | e->bb[BLACK][PT_QUEEN];
+    Bitboard ortho_sliders = e->bb[WHITE][PT_ROOK]   | e->bb[BLACK][PT_ROOK]
+                           | e->bb[WHITE][PT_QUEEN]  | e->bb[BLACK][PT_QUEEN];
+
+    Bitboard att = attackers_to(e, to, occ) & occ;
+    uint8_t side = us ^ 1u;
+    int res = 1;
+
+    for (;;) {
+        Bitboard stm_att = att & e->occ[side];
+        if (!stm_att) break;
+
+        res ^= 1;
+
+        int lva_pt;
+        Bitboard subset;
+        if ((subset = stm_att & e->bb[side][PT_PAWN]) != 0)        lva_pt = PT_PAWN;
+        else if ((subset = stm_att & e->bb[side][PT_KNIGHT]) != 0) lva_pt = PT_KNIGHT;
+        else if ((subset = stm_att & e->bb[side][PT_BISHOP]) != 0) lva_pt = PT_BISHOP;
+        else if ((subset = stm_att & e->bb[side][PT_ROOK]) != 0)   lva_pt = PT_ROOK;
+        else if ((subset = stm_att & e->bb[side][PT_QUEEN]) != 0)  lva_pt = PT_QUEEN;
+        else {
+            return (att & ~e->occ[side]) ? (res ^ 1) != 0 : res != 0;
+        }
+
+        if ((swap = SEE_PIECE_VAL[lva_pt] - swap) < res) break;
+
+        Bitboard lva_bb = subset & (0ULL - subset);
+        occ ^= lva_bb;
+        if (lva_pt == PT_PAWN || lva_pt == PT_BISHOP || lva_pt == PT_QUEEN) {
+            att |= bishop_attacks(to, occ) & diag_sliders;
+        }
+        if (lva_pt == PT_ROOK || lva_pt == PT_QUEEN) {
+            att |= rook_attacks(to, occ) & ortho_sliders;
+        }
+        att &= occ;
+        side ^= 1u;
+    }
+
+    return res != 0;
+}
+
 /* ---- Pure Bitboard Make / Unmake ---- */
 
 void do_move(Engine *e, int ply, Move mv) {

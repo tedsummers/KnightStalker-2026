@@ -285,6 +285,7 @@ Bitboard pinned_pieces(const Engine *e, uint8_t color);
 bool     is_move_legal(const Engine *e, Move mv, Bitboard pinned);
 bool     gives_check(const Engine *e, Move mv);
 int      see_exact(const Engine *e, Move mv);
+bool     see_ge(const Engine *e, Move mv, int threshold);
 void     do_move(Engine *e, int ply, Move mv);
 void     undo_move(Engine *e, int ply, Move mv);
 void     do_null_move(Engine *e, int ply);

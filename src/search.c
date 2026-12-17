@@ -230,13 +230,7 @@ static inline void update_eval_corr(Engine *e, int ply, int depth, int diff) {
 }
 
 static inline bool see_ge_zero(const Engine *e, Move mv) {
-    if (!move_is_promo(mv)) {
-        uint8_t vpt = move_is_ep(mv) ? PT_PAWN
-                    : (e->board[move_to(mv)] != NO_PIECE ? pc_type(e->board[move_to(mv)]) : PT_NONE);
-        uint8_t apt = pc_type(e->board[move_from(mv)]);
-        if (SEE_PIECE_VAL[vpt] >= SEE_PIECE_VAL[apt]) return true;
-    }
-    return see_exact(e, mv) >= 0;
+    return see_ge(e, mv, 0);
 }
 
 static inline int mvv_lva_score(const Engine *e, Move m) {
@@ -536,7 +530,7 @@ static int16_t negamax(Engine *e, int ply, int depth, int16_t alpha, int16_t bet
             for (int i = 0; i < pc_cnt; i++) {
                 Move pm = pc_moves[i];
                 if (!is_move_legal(e, pm, pc_pinned)) continue;
-                if (see_exact(e, pm) < see_thresh) continue;
+                if (!see_ge(e, pm, see_thresh)) continue;
                 bool gchk = gives_check(e, pm);
                 do_move(e, ply, pm);
                 tt_prefetch(e->tt, e->hash);
@@ -797,11 +791,11 @@ static int16_t negamax(Engine *e, int ply, int depth, int16_t alpha, int16_t bet
                         continue;
                     }
                 }
-                if (depth <= 5 && !is_killer && see_exact(e, mv) < -25 * depth * depth) {
+                if (depth <= 5 && !is_killer && !see_ge(e, mv, -25 * depth * depth)) {
                     continue;
                 }
             } else {
-                if (!pv_node && depth <= 6 && m_order_score < 0 && see_exact(e, mv) < -60 * depth) {
+                if (!pv_node && depth <= 6 && m_order_score < 0 && !see_ge(e, mv, -60 * depth)) {
                     continue;
                 }
             }
