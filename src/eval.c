@@ -649,6 +649,29 @@ int16_t eval_position(Engine *e) {
             TR_BOTH(TP_SCALAR + ES_THREAT_HANGING, sign * n);
         }
 
+        /* Undefended enemy pawns attacked by us, plus minor/rook threats on weak pawns & minors */
+        Bitboard weak_opp_p = opp_p & ~opp_pa;
+        if ((n = bb_popcount(opp_p & att_all[c] & ~att_all[opp])) > 0) {
+            mg += sign * n * SCALAR_MG[ES_THREAT_HANGING_PAWN];
+            eg += sign * n * SCALAR_EG[ES_THREAT_HANGING_PAWN];
+            TR_BOTH(TP_SCALAR + ES_THREAT_HANGING_PAWN, sign * n);
+        }
+        if ((n = bb_popcount(minor_att & weak_opp_p)) > 0) {
+            mg += sign * n * SCALAR_MG[ES_THREAT_MINOR_PAWN];
+            eg += sign * n * SCALAR_EG[ES_THREAT_MINOR_PAWN];
+            TR_BOTH(TP_SCALAR + ES_THREAT_MINOR_PAWN, sign * n);
+        }
+        if ((n = bb_popcount(att_by[c][PT_ROOK] & weak_opp_p)) > 0) {
+            mg += sign * n * SCALAR_MG[ES_THREAT_ROOK_PAWN];
+            eg += sign * n * SCALAR_EG[ES_THREAT_ROOK_PAWN];
+            TR_BOTH(TP_SCALAR + ES_THREAT_ROOK_PAWN, sign * n);
+        }
+        if ((n = bb_popcount(att_by[c][PT_ROOK] & (opp_minors & ~opp_pa))) > 0) {
+            mg += sign * n * SCALAR_MG[ES_THREAT_ROOK_MINOR];
+            eg += sign * n * SCALAR_EG[ES_THREAT_ROOK_MINOR];
+            TR_BOTH(TP_SCALAR + ES_THREAT_ROOK_MINOR, sign * n);
+        }
+
         /* Safe pawn-push threats onto enemy non-pawn pieces */
         Bitboard push = (c == WHITE) ? ((own_p << 8) & ~occ) : ((own_p >> 8) & ~occ);
         push &= ~opp_pa;
