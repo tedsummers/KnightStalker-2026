@@ -1,6 +1,11 @@
 #ifndef KNIGHTSTALKER_H
 #define KNIGHTSTALKER_H
 
+#ifndef KS_VERSION
+#define KS_VERSION "2026.11"
+#endif
+#define KS_ENGINE_NAME "KnightStalker " KS_VERSION
+
 #include "bitboard.h"
 #include "endgame.h"
 #include "felicity.h"

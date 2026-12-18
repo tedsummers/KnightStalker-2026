@@ -50,7 +50,7 @@ Pre-built binaries are available on the [Releases](https://github.com/tedsummers
 
 ## UCI Identification & Options
 
-- `id name KnightStalker 2026`
+- `id name KnightStalker 2026.11`
 - `id author KnightStalker 2026 Team`
 
 | Option | Type | Default | Range / Values |

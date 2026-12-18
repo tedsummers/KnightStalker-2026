@@ -638,7 +638,7 @@ void uci_loop(void) {
         if (strcmp(line, "uci") == 0) {
             ks_mutex_lock(&g_out_mtx);
             fprintf(stdout,
-                    "id name KnightStalker 2026\n"
+                    "id name " KS_ENGINE_NAME "\n"
                     "id author KnightStalker 2026 Team\n"
                     "option name Hash type spin default 64 min 1 max %d\n"
                     "option name Threads type spin default 1 min 1 max %d\n"
@@ -774,7 +774,7 @@ int main(int argc, char **argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
 
     if (argc >= 2 && strcmp(argv[1], "--version") == 0) {
-        printf("KnightStalker 2026 (%zu-bit, sizeof(void*)=%zu)\n",
+        printf(KS_ENGINE_NAME " (%zu-bit, sizeof(void*)=%zu)\n",
                sizeof(void *) * 8u, sizeof(void *));
         return 0;
     }
