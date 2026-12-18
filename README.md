@@ -8,9 +8,9 @@ A fast, standalone **pure 64-square magic-bitboard ISO C23 UCI chess engine** fo
 
 ---
 
-## Downloads (`v2026.10`)
+## Downloads (`v2026.11`)
 
-Pre-built binaries are available on the [Releases](https://github.com/tedsummers/KnightStalker-2026/releases/tag/v2026.10) page:
+Pre-built binaries are available on the [Releases](https://github.com/tedsummers/KnightStalker-2026/releases/tag/v2026.11) page:
 
 | Platform | Asset | Architecture | Max Hash | Notes |
 | :--- | :--- | :--- | :--- | :--- |
@@ -43,7 +43,7 @@ Pre-built binaries are available on the [Releases](https://github.com/tedsummers
   - **Built-in 24 KB exact KPK retrograde bitbase** (196,608 states) + `KBNK` matching-color corner drive, `KBPK` wrong-bishop rook-pawn draw, and `KQKP` 7th-rank recognizers.
   - **Syzygy 3–7 Piece Tablebases** (MIT Fathom, zero-conversion direct bitboard pass-through, in-search WDL + root DTZ, piece-count-aware probe depth to prevent 6/7-piece disk thrashing, `UseSyzygy` toggle, `tbhits` reporting).
   - **Felicity 3–5 Piece DTM Tablebases** (optional MIT `nguyenpham/FelicityEgtb` prober): exact shortest-mate distance (`Mate in N`), full DTM PV line, 50-move-rule safety check (`halfmove_clock + dtm_plies <= 100`), `UseFelicity` toggle, optional root-DTM probing (`FelicityRootProbe`), and on-demand `felicity` UCI / `--felicity` CLI endgame checking.
-  - **Embedded 1991 Opening Book & Personality Modes** (`src/book.c`, `src/gambit_book.h`, `src/eval.c`): strict legality validation and transposition matching (`OwnBook`), optional **`GambitMode`** (**55 curated White/Black gambit lines** up to 28 plies deep — the complete 50-line **GambitSuite2008** repertoire including King's Gambit, Evans, Danish, Morra, Scotch, Two Knights, Belgrade, Urusov, Marshall, Schliemann, Budapest, Benko, Blumenfeld, Albin, Latvian, Blackmar-Diemer, Slav Geller/Modern/Moscow, Staunton, From's, Sokolsky, and Grob, plus **Cochrane, Stafford, Vienna, Elephant, and Queen's Gambit**), and optional **`SpeculativeMode`** (romantic, Tal-like middlegame with softened MG pawn weight, `+35%` MG mobility, `+60%` king-attack danger, and `+40%` pawn-storm pressure).
+  - **Embedded 1991 Opening Book & Personality Modes** (`src/book.c`, `src/gambit_book.h`, `src/eval.c`): strict legality validation and transposition matching (`OwnBook`), optional **`GambitMode`** (**72 curated White/Black gambit lines** up to 28 plies deep, empirically weight-tuned over 6,000 games — the complete 50-line **GambitSuite2008** repertoire plus **Caro-Kann Fantasy & Rasa-Studier, Catalan, Göring, Milner-Barry, Bellon, English Jaenisch, Réti, Lisitsin, Traxler, Semi-Slav Marshall, Icelandic-Palme, Muzio, Halloween, Rousseau, Englund, Tennison, Cochrane, Stafford, Vienna, Elephant, and Queen's Gambit**), and optional **`SpeculativeMode`** (romantic, Tal-like middlegame with softened MG pawn weight, `+35%` MG mobility, `+60%` king-attack danger, and `+40%` pawn-storm pressure).
 - **Playing Style**: Classical, active, and tactically sharp by default—values piece mobility, bishop pair, connected rooks, outposts, and concrete kingside attacks, paired with clinical endgame conversion. Enable `GambitMode` and/or `SpeculativeMode` for romantic, sacrificial chess.
 
 ---
@@ -107,7 +107,7 @@ Pre-built binaries are available on the [Releases](https://github.com/tedsummers
   - `16T`: depth 20 / **`29.40 Mnps`** (`42.6M` nodes in `1.45s`)
 - **Calibrated Playing Strength (`fastchess` gauntlets & A/B matches, `tc=8+0.08`, `Hash=64`, `OwnBook=false`)**:
   - **~3060–3090 CCRL Blitz (1T)** (~3250–3350 multi-threaded + Syzygy; **`~2997` on Stockfish `UCI_Elo`** via `57.0%` vs `SF 2950` and `42.0%` vs `SF 3050`; **`+12.2 ± 25.2 Elo`** over `v2026.9` across 200 games / **`+10.4 ± 18.5 Elo`** across 400 games combined, **`+89 Elo`** cumulative over `v2026.7`, and **`+470 Elo` cumulative over `v2026.0`** across 1,700+ head-to-head games).
-  - **`GambitMode` + `SpeculativeMode` combined**: **~2965–2985 CCRL Blitz (1T)** (`49.5/100`, `-3.5 ± 38.1 Elo` vs default `v2026.6`).
+  - **`GambitMode` + `SpeculativeMode` combined (`v2026.11`, 72-line tuned book)**: **~3045–3075 CCRL Blitz (1T)** (`48.10%`, `-13.2 ± 15.3 Elo` vs default `v2026.10` across 1,000 games — **`+38.2 Elo`** over `v2026.10`'s 55-line book, scoring **`55.10%` as White**!).
 
 ---
 
