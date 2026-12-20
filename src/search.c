@@ -114,7 +114,7 @@ void search_clear_all(Engine *e) {
 static inline bool check_abort_fast(Engine *e) {
     if (KS_UNLIKELY(e->abort_search)) return true;
     if (KS_LIKELY(--e->time_cnt > 0)) return false;
-    e->time_cnt = 2048;
+    e->time_cnt = (e->node_limit > 0 && e->node_limit < 2048) ? 64 : 2048;
 
     if (e->external_stop && atomic_load_explicit(e->external_stop, memory_order_acquire)) {
         e->abort_search = true;
@@ -1032,17 +1032,218 @@ static void *smp_worker_entry(void *arg) {
     return nullptr;
 }
 
+/* ---- UCI_LimitStrength / UCI_Elo Calibration & Root Move Selection ---- */
+
+static uint64_t elo_xorshift64(uint64_t *state) {
+    uint64_t x = *state;
+    if (x == 0) x = UINT64_C(0x9E3779B97F4A7C15);
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    *state = x;
+    return x * UINT64_C(0x2545F4914F6CDD1D);
+}
+
+/* Smooth bell-shaped zero-mean noise with standard deviation ~sigma_cp (Irwin-Hall N=4) */
+static int elo_gauss_noise(uint64_t *state, int sigma_cp) {
+    if (sigma_cp <= 0) return 0;
+    int64_t sum = 0;
+    for (int i = 0; i < 4; i++) {
+        uint64_t r = elo_xorshift64(state);
+        int64_t u = (int64_t)(r & 2047u) - 1024; /* uniform in [-1024, 1023] */
+        sum += u;
+    }
+    return (int)((sum * (int64_t)sigma_cp) / 1182);
+}
+
+static void elo_strength_params(int elo, uint64_t *out_nodes, int *out_max_depth,
+                                int *out_sigma_cp, int *out_max_drop_cp, int *out_cand_depth) {
+    if (elo < KS_UCI_ELO_MIN) elo = KS_UCI_ELO_MIN;
+    if (elo > KS_UCI_ELO_MAX) elo = KS_UCI_ELO_MAX;
+
+    if (elo >= KS_UCI_ELO_MAX) {
+        *out_nodes       = 0;
+        *out_max_depth   = 0;
+        *out_sigma_cp    = 0;
+        *out_max_drop_cp = 0;
+        *out_cand_depth  = 0;
+        return;
+    }
+
+    /* Hardware-independent exponential node budget (calibrated vs Stockfish UCI_Elo) */
+    double n = 80.0 * pow(2.0, (double)(elo - KS_UCI_ELO_MIN) / 150.0);
+    *out_nodes = (uint64_t)n;
+    if (*out_nodes < 80) *out_nodes = 80;
+
+    /* Shallow depth cap for lower ratings to prevent deep tactical spikes in quiet endgames */
+    if (elo < 1200)      *out_max_depth = 2;
+    else if (elo < 1500) *out_max_depth = 3;
+    else if (elo < 1800) *out_max_depth = 5;
+    else if (elo < 2100) *out_max_depth = 7;
+    else if (elo < 2400) *out_max_depth = 10;
+    else if (elo < 2700) *out_max_depth = 14;
+    else                 *out_max_depth = 0;
+
+    /* Root move selection noise over top-K candidates (centipawn std dev) */
+    if (elo >= 2900) {
+        *out_sigma_cp    = 0;
+        *out_max_drop_cp = 0;
+        *out_cand_depth  = 0;
+    } else {
+        double t = (double)(2900 - elo) / (double)(2900 - KS_UCI_ELO_MIN);
+        int sigma = (int)(135.0 * t * t + 25.0 * t);
+        if (sigma < 1) sigma = 1;
+        *out_sigma_cp = sigma;
+
+        int max_drop = sigma * 3 + 30;
+        if (max_drop > 800) max_drop = 800;
+        *out_max_drop_cp = max_drop;
+        *out_cand_depth  = (elo <= 2200) ? 4 : 6;
+    }
+}
+
+static Move elo_pick_root_move(Engine *e, Move best_move, int16_t best_score,
+                               int completed_depth, int elo,
+                               int sigma_cp, int max_drop_cp, int cand_depth_cap,
+                               int16_t *out_score) {
+    *out_score = best_score;
+    if (sigma_cp <= 0 || e->root_move_count <= 1) return best_move;
+    /* Preserve mate-in-1 at >= 1200 Elo, and any forced mate at >= 1800 Elo */
+    if (best_score >= SCORE_MATE - 1 && elo >= 1200) return best_move;
+    if (best_score >= SCORE_MATE_IN_MAX && elo >= 1800) return best_move;
+
+    int cand_depth = completed_depth;
+    if (cand_depth > cand_depth_cap) cand_depth = cand_depth_cap;
+    if (cand_depth < 1) cand_depth = 1;
+
+    uint64_t saved_node_limit = e->node_limit;
+    bool     saved_abort      = e->abort_search;
+    int      saved_cur_depth  = e->cur_depth;
+    e->node_limit   = 0;
+    e->abort_search = false;
+    e->cur_depth    = 2;
+    e->time_cnt     = 2048;
+
+    Move    cands[MAX_MOVES];
+    int16_t cscores[MAX_MOVES];
+    int     ncands = 0;
+
+    cands[ncands]   = best_move;
+    cscores[ncands] = best_score;
+    ncands++;
+
+    int32_t low_bound = (int32_t)best_score - (int32_t)max_drop_cp;
+    if (low_bound < -SCORE_INF + 100) low_bound = -SCORE_INF + 100;
+    int32_t alpha_w = low_bound - 30;
+    if (alpha_w < -SCORE_INF + 50) alpha_w = -SCORE_INF + 50;
+    int32_t beta_w = (int32_t)best_score + 50;
+    if (beta_w > SCORE_INF - 50) beta_w = SCORE_INF - 50;
+
+    for (int i = 0; i < e->root_move_count; i++) {
+        Move mv = e->root_moves[i];
+        if (mv == best_move) continue;
+
+        do_move(e, 0, mv);
+        bool gchk = is_square_attacked(e, e->king_sq[e->stm], e->stm ^ 1u);
+        int16_t sc;
+        if (cand_depth <= 1) {
+            sc = (int16_t)(-qsearch(e, 1, (int16_t)(-beta_w), (int16_t)(-alpha_w), gchk));
+        } else {
+            sc = (int16_t)(-negamax(e, 1, cand_depth - 1,
+                                    (int16_t)(-beta_w), (int16_t)(-alpha_w),
+                                    gchk, true, false, cand_depth));
+        }
+        undo_move(e, 0, mv);
+
+        if (e->abort_search) break;
+        if (sc >= (int16_t)low_bound) {
+            cands[ncands]   = mv;
+            cscores[ncands] = sc;
+            ncands++;
+        }
+    }
+
+    e->node_limit   = saved_node_limit;
+    e->abort_search = saved_abort;
+    e->cur_depth    = saved_cur_depth;
+
+    if (ncands <= 1) return best_move;
+
+    /* Sort candidates by score descending and restrict to top-K (like MultiPV=4) */
+    for (int i = 1; i < ncands; i++) {
+        Move    km = cands[i];
+        int16_t ks = cscores[i];
+        int j = i - 1;
+        while (j >= 0 && cscores[j] < ks) {
+            cands[j + 1]   = cands[j];
+            cscores[j + 1] = cscores[j];
+            j--;
+        }
+        cands[j + 1]   = km;
+        cscores[j + 1] = ks;
+    }
+
+    int max_k = (elo < 1300) ? 6 : 4;
+    int top_k = (ncands < max_k) ? ncands : max_k;
+
+    static _Atomic uint64_t g_elo_rng_seq = 0;
+    uint64_t seq = atomic_fetch_add_explicit(&g_elo_rng_seq, 1, memory_order_relaxed);
+    uint64_t rng = e->hash ^ ((uint64_t)now_ms() * UINT64_C(0x517CC1B727220A95))
+                 ^ (e->nodes * UINT64_C(0x9E3779B97F4A7C15))
+                 ^ (seq * UINT64_C(0xBF58476D1CE4E5B9));
+
+    Move    picked       = cands[0];
+    int16_t picked_score = cscores[0];
+    int32_t best_noisy   = -1000000;
+
+    for (int i = 0; i < top_k; i++) {
+        int32_t base = (int32_t)cscores[i];
+        if (base > 1500)  base = 1500;
+        if (base < -1500) base = -1500;
+        int32_t noisy = base + (int32_t)elo_gauss_noise(&rng, sigma_cp);
+        if (noisy > best_noisy) {
+            best_noisy   = noisy;
+            picked       = cands[i];
+            picked_score = cscores[i];
+        }
+    }
+
+    *out_score = picked_score;
+    return picked;
+}
+
 Move search_best_move(Engine *e) {
     ks_call_once(&LMR_ONCE, init_lmr_table);
     bitboard_init();
     endgame_init();
+
+    uint64_t orig_node_limit = e->node_limit;
+    int      orig_max_depth  = e->max_depth;
+
+    bool     limit_active = e->opt_limit_strength && e->opt_uci_elo < KS_UCI_ELO_MAX;
+    uint64_t elo_nodes    = 0;
+    int      elo_max_d    = 0;
+    int      elo_sigma    = 0;
+    int      elo_max_drop = 0;
+    int      elo_cand_d   = 0;
+
+    if (limit_active) {
+        elo_strength_params(e->opt_uci_elo, &elo_nodes, &elo_max_d,
+                            &elo_sigma, &elo_max_drop, &elo_cand_d);
+        if (elo_nodes > 0 && (e->node_limit == 0 || elo_nodes < e->node_limit)) {
+            e->node_limit = elo_nodes;
+        }
+        if (elo_max_d > 0 && (e->max_depth == 0 || elo_max_d < e->max_depth)) {
+            e->max_depth = elo_max_d;
+        }
+    }
 
     e->nodes         = 0;
     e->tb_hits       = 0;
     e->seldepth      = 0;
     e->cur_depth     = 1;
     e->abort_search  = false;
-    e->time_cnt      = 2048;
+    e->time_cnt      = (e->node_limit > 0 && e->node_limit < 2048) ? (int)e->node_limit : 2048;
     e->root_pv_len   = 0;
     e->best_score    = 0;
     e->start_time_ms = now_ms();
@@ -1056,18 +1257,28 @@ Move search_best_move(Engine *e) {
         e->stack[i].excluded_move = MOVE_NONE;
     }
 
-    /* 1. Opening book probe */
+    /* 1. Opening book probe (capped ply when UCI_LimitStrength is active) */
+    bool allow_book = !limit_active ||
+                      e->game_ply < (2 + (e->opt_uci_elo - KS_UCI_ELO_MIN) / 120);
     Move book_mv = MOVE_NONE;
-    if (!e->pondering && book_probe(e, &book_mv)) {
+    if (!e->pondering && allow_book && book_probe(e, &book_mv)) {
+        e->node_limit = orig_node_limit;
+        e->max_depth  = orig_max_depth;
         return book_mv;
     }
 
     /* 2. Generate legal root moves */
     e->root_move_count = gen_legal_moves(e, e->root_moves);
-    if (e->root_move_count == 0) return MOVE_NONE;
+    if (e->root_move_count == 0) {
+        e->node_limit = orig_node_limit;
+        e->max_depth  = orig_max_depth;
+        return MOVE_NONE;
+    }
 
     /* 2b. Felicity Root DTM probe (optional, exact shortest-mate when <= 5 pieces and 50-move safe) */
-    if (!e->pondering && e->opt_use_felicity && e->opt_felicity_root_probe && felicity_num_tables() > 0 &&
+    bool allow_tb_root = !limit_active || e->opt_uci_elo >= 2600;
+    if (!e->pondering && allow_tb_root && e->opt_use_felicity && e->opt_felicity_root_probe &&
+        felicity_num_tables() > 0 &&
         e->castling == 0 && bb_popcount(e->occ_all) <= 5) {
         char fen[128];
         board_to_fen(e, fen, sizeof(fen));
@@ -1088,13 +1299,15 @@ Move search_best_move(Engine *e) {
                 if (!e->silent) {
                     uci_report_pv(e, 1, fsc, 1, 1, e->tt ? tt_hashfull(e->tt) : 0);
                 }
+                e->node_limit = orig_node_limit;
+                e->max_depth  = orig_max_depth;
                 return fm;
             }
         }
     }
 
     /* 3. Syzygy Root DTZ probe (instant optimal move when tablebases loaded) */
-    if (!e->pondering && e->opt_use_syzygy && syzygy_largest() > 0) {
+    if (!e->pondering && allow_tb_root && e->opt_use_syzygy && syzygy_largest() > 0) {
         Move tb_mv = MOVE_NONE;
         int16_t tb_sc = 0;
         int tb_dtz = 0;
@@ -1108,6 +1321,8 @@ Move search_best_move(Engine *e) {
             if (!e->silent) {
                 uci_report_pv(e, 1, tb_sc, 1, 1, e->tt ? tt_hashfull(e->tt) : 0);
             }
+            e->node_limit = orig_node_limit;
+            e->max_depth  = orig_max_depth;
             return tb_mv;
         }
     }
@@ -1118,9 +1333,10 @@ Move search_best_move(Engine *e) {
 
     if (e->tt) tt_new_search(e->tt);
 
-    /* 4. Spawn Lazy SMP workers (skip thread spawn overhead on ultra-short <50ms moves!) */
+    /* 4. Spawn Lazy SMP workers (skip thread spawn overhead on ultra-short <50ms moves or LimitStrength!) */
     int n_threads = (e->opt_threads > 1) ? e->opt_threads : 1;
     if (n_threads > MAX_THREADS) n_threads = MAX_THREADS;
+    if (limit_active) n_threads = 1;
     if (e->root_move_count == 1 && !e->pondering) n_threads = 1;
     if (e->time_limited && !e->pondering && e->hard_limit_ms < 50) n_threads = 1;
 
@@ -1171,6 +1387,7 @@ Move search_best_move(Engine *e) {
     int16_t prev_score = 0;
     int stable_best_cnt = 0;
     int64_t prev_elapsed = 0;
+    int completed_depth = 0;
 
     for (int depth = 1; depth <= max_d; depth++) {
         e->cur_depth = depth;
@@ -1209,12 +1426,15 @@ Move search_best_move(Engine *e) {
             for (int i = 0; i < e->root_pv_len; i++) e->root_pv[i] = e->pv_table[0][i];
         }
         e->best_score = score;
+        completed_depth = depth;
 
         uint64_t total_nodes  = e->nodes   + atomic_load_explicit(&helper_nodes,   memory_order_relaxed);
         uint64_t total_tbhits = e->tb_hits + atomic_load_explicit(&helper_tb_hits, memory_order_relaxed);
         if (!e->silent) {
             uci_report_pv(e, depth, score, total_nodes, total_tbhits, e->tt ? tt_hashfull(e->tt) : 0);
         }
+
+        if (e->node_limit > 0 && total_nodes >= e->node_limit) break;
 
         if (e->pondering && e->ponderhit_flag &&
             atomic_load_explicit(e->ponderhit_flag, memory_order_acquire)) {
@@ -1284,6 +1504,26 @@ Move search_best_move(Engine *e) {
     e->smp_stop       = nullptr;
     e->shared_nodes   = nullptr;
     e->shared_tb_hits = nullptr;
+
+    if (limit_active && elo_sigma > 0 && e->root_move_count > 1 && completed_depth >= 1) {
+        int16_t picked_score = e->best_score;
+        Move picked = elo_pick_root_move(e, best_move, e->best_score, completed_depth,
+                                         e->opt_uci_elo, elo_sigma, elo_max_drop, elo_cand_d,
+                                         &picked_score);
+        if (picked != MOVE_NONE && picked != best_move) {
+            best_move      = picked;
+            e->best_score  = picked_score;
+            e->root_pv[0]  = picked;
+            e->root_pv_len = 1;
+            if (!e->silent) {
+                uci_report_pv(e, completed_depth, picked_score, e->nodes, e->tb_hits,
+                              e->tt ? tt_hashfull(e->tt) : 0);
+            }
+        }
+    }
+
+    e->node_limit = orig_node_limit;
+    e->max_depth  = orig_max_depth;
     return best_move;
 }
 

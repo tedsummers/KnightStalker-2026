@@ -298,6 +298,13 @@ static void handle_setoption(Engine *e, char *line) {
                 e->opt_speculative_mode ? "enabled" : "disabled");
         fflush(stdout);
         ks_mutex_unlock(&g_out_mtx);
+    } else if (ks_strcasecmp(name, "UCI_LimitStrength") == 0) {
+        e->opt_limit_strength = (ks_strcasecmp(val, "true") == 0);
+    } else if (ks_strcasecmp(name, "UCI_Elo") == 0) {
+        int elo = atoi(val);
+        if (elo < KS_UCI_ELO_MIN) elo = KS_UCI_ELO_MIN;
+        if (elo > KS_UCI_ELO_MAX) elo = KS_UCI_ELO_MAX;
+        e->opt_uci_elo = elo;
     } else if (ks_strcasecmp(name, "Ponder") == 0) {
         e->opt_ponder = (ks_strcasecmp(val, "true") == 0);
     } else if (ks_strcasecmp(name, "Move Overhead") == 0) {
@@ -610,6 +617,8 @@ void uci_loop(void) {
     engine.opt_own_book            = true;
     engine.opt_gambit_mode         = false;
     engine.opt_speculative_mode    = false;
+    engine.opt_limit_strength      = false;
+    engine.opt_uci_elo             = KS_UCI_ELO_DEFAULT;
     engine.opt_ponder              = false;
     engine.opt_hash_mb             = 64;
     engine.opt_threads             = 1;
@@ -645,6 +654,8 @@ void uci_loop(void) {
                     "option name OwnBook type check default true\n"
                     "option name GambitMode type check default false\n"
                     "option name SpeculativeMode type check default false\n"
+                    "option name UCI_LimitStrength type check default false\n"
+                    "option name UCI_Elo type spin default %d min %d max %d\n"
                     "option name Ponder type check default false\n"
                     "option name Move Overhead type spin default 10 min 0 max 5000\n"
                     "option name UseSyzygy type check default true\n"
@@ -657,7 +668,8 @@ void uci_loop(void) {
                     "option name FelicityRootProbe type check default false\n"
                     "option name Clear Hash type button\n"
                     "uciok\n",
-                    MAX_HASH_MB, MAX_THREADS);
+                    MAX_HASH_MB, MAX_THREADS,
+                    KS_UCI_ELO_DEFAULT, KS_UCI_ELO_MIN, KS_UCI_ELO_MAX);
             fflush(stdout);
             ks_mutex_unlock(&g_out_mtx);
         } else if (strcmp(line, "isready") == 0) {

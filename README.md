@@ -60,6 +60,8 @@ Pre-built binaries are available on the [Releases](https://github.com/tedsummers
 | `OwnBook` | check | `true` | `true` / `false` |
 | `GambitMode` | check | `false` | `true` / `false` (steer into classic gambit lines from the embedded opening book) |
 | `SpeculativeMode` | check | `false` | `true` / `false` (romantic/aggressive middlegame: +60% king attack, +35% mobility, softened MG pawn weight) |
+| `UCI_LimitStrength` | check | `false` | `true` / `false` (limit playing strength to the `UCI_Elo` rating) |
+| `UCI_Elo` | spin | `1500` | `1000` – `3050` (calibrated against Stockfish `UCI_Elo` using hardware-independent node budgets and top-K candidate selection) |
 | `Ponder` | check | `false` | `true` / `false` |
 | `Move Overhead` | spin | `10` | `0` – `5000` ms |
 | `UseSyzygy` | check | `true` | `true` / `false` (enable/disable Syzygy probing without clearing path) |

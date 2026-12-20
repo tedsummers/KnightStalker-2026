@@ -6,6 +6,10 @@
 #endif
 #define KS_ENGINE_NAME "KnightStalker " KS_VERSION
 
+#define KS_UCI_ELO_MIN     1000
+#define KS_UCI_ELO_MAX     3050
+#define KS_UCI_ELO_DEFAULT 1500
+
 #include "bitboard.h"
 #include "endgame.h"
 #include "felicity.h"
@@ -264,6 +268,8 @@ typedef struct Engine {
     bool     opt_own_book;
     bool     opt_gambit_mode;
     bool     opt_speculative_mode;
+    bool     opt_limit_strength;
+    int      opt_uci_elo;
     bool     opt_ponder;
     int      opt_hash_mb;
     int      opt_threads;
