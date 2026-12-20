@@ -8,9 +8,9 @@ A fast, standalone **pure 64-square magic-bitboard ISO C23 UCI chess engine** fo
 
 ---
 
-## Downloads (`v2026.11`)
+## Downloads (`v2026.12`)
 
-Pre-built binaries are available on the [Releases](https://github.com/tedsummers/KnightStalker-2026/releases/tag/v2026.11) page:
+Pre-built binaries are available on the [Releases](https://github.com/tedsummers/KnightStalker-2026/releases/tag/v2026.12) page:
 
 | Platform | Asset | Architecture | Max Hash | Notes |
 | :--- | :--- | :--- | :--- | :--- |
@@ -50,7 +50,7 @@ Pre-built binaries are available on the [Releases](https://github.com/tedsummers
 
 ## UCI Identification & Options
 
-- `id name KnightStalker 2026.11`
+- `id name KnightStalker 2026.12`
 - `id author KnightStalker 2026 Team`
 
 | Option | Type | Default | Range / Values |

@@ -2,7 +2,7 @@
 #define KNIGHTSTALKER_H
 
 #ifndef KS_VERSION
-#define KS_VERSION "2026.11"
+#define KS_VERSION "2026.12"
 #endif
 #define KS_ENGINE_NAME "KnightStalker " KS_VERSION
 
